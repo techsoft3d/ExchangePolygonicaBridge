@@ -116,7 +116,11 @@ std::string getHOOPSExchangeLibraryPathA()
 		return "";
 	}
 	std::string aEnv(pInstallDir);
+#ifdef __APPLE__
+	std::string aBin("/bin/macos"); // macOS
+#else
 	std::string aBin("/bin/linux64"); // Linux 64 bit platform
+#endif
 	std::string aPath = aEnv + aBin;
 	return aPath;
 }
