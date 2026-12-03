@@ -7,6 +7,7 @@
 X11Window::WindowData X11Window::windowData = { 0, 0, 0, 0, 0 };
 int X11Window::scn = 0;
 XWindowAttributes X11Window::attribs;
+Atom X11Window::wmDeleteWindow = 0;
 
 Display* X11Window::GetDisplay(const char* display) {
     if (!windowData.display)
@@ -52,6 +53,10 @@ WindowHandle X11Window::Create(const std::string& caption, int x, int y, int wid
     const long EVENT_MASK = ExposureMask | ButtonPressMask | ButtonReleaseMask | 
                            ButtonMotionMask | PointerMotionMask | KeyPressMask;
     XSelectInput(display, windowData.window, EVENT_MASK);
+
+    // Be notified when the user closes the window, instead of being killed
+    wmDeleteWindow = XInternAtom(display, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(display, windowData.window, &wmDeleteWindow, 1);
     
     gcValues.foreground = WhitePixel(display, scn);
     windowData.gc = XCreateGC(display, windowData.window, GCForeground, &gcValues);
@@ -84,10 +89,19 @@ int X11Window::Mouse(const std::string& text, PTNat32* x, PTNat32* y) {
             
             switch (event.type) {
                 case KeyPress:
-                    loopEvents = 0;
+                    // Any key ends the sample
+                    return 1;
+
+                case ClientMessage:
+                    // Closing the window ends the sample
+                    if ((Atom)event.xclient.data.l[0] == wmDeleteWindow)
+                        return 1;
                     break;
                     
                 case ButtonPress:
+                    // Start each drag, and pick, from where the button was pressed
+                    *x = event.xbutton.x;
+                    *y = event.xbutton.y;
                     if (event.xbutton.button == Button1) {
                         if (event.xbutton.time - lastTime < dblClickMs) {
                             loopEvents = 0;
@@ -100,6 +114,12 @@ int X11Window::Mouse(const std::string& text, PTNat32* x, PTNat32* y) {
                     
                 case MotionNotify:
                     {
+                        // Skip to the newest queued motion event, so that rendering
+                        // does not fall behind the mouse
+                        while (XCheckTypedWindowEvent(windowData.display, windowData.window,
+                                                      MotionNotify, &event)) {
+                        }
+
                         int deltaX = event.xmotion.x - *x;
                         int deltaY = event.xmotion.y - *y;
                         
