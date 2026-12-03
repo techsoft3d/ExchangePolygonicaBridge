@@ -15,6 +15,7 @@ private:
         PTDrawable drawable;
         PTViewport vp;
         BOOL loopEvents;
+        BOOL quit;
         LPARAM mousePos;
         std::string text;
     };

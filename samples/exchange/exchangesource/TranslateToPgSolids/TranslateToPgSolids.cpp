@@ -30,7 +30,6 @@ static void handle_pg_error(PTStatus status, char* err_string)
 	PTStatus status_code;
 	PTStatus err_code;
 	PTStatus func_code;
-	PTStatus fatal_error = PV_STATUS_OK;
 	/* The status is made up of 3 parts */
 	status_code = PM_STATUS_FROM_API_ERROR_CODE(status);
 	func_code = PM_FN_FROM_API_ERROR_CODE(status);
@@ -42,12 +41,10 @@ static void handle_pg_error(PTStatus status, char* err_string)
 	if (status_code & PV_STATUS_MEMORY)
 	{
 		printf("PG:MEMORY: Function %d Error %d: %s\n", func_code, err_code, err_string);
-			fatal_error |= status;
 	}
 	if (status_code & PV_STATUS_EXCEPTION)
 	{
 		printf("PG:EXCEPTION: Function %d Error %d: %s\n", func_code, err_code, err_string);
-			fatal_error |= status;
 	}
 	if (status_code & PV_STATUS_FILE_IO)
 	{
@@ -62,7 +59,6 @@ static void handle_pg_error(PTStatus status, char* err_string)
 	{
 		printf("PG:INTERNAL_ERROR: Function %d Error %d: %s\n",
 			func_code, err_code, err_string);
-		fatal_error |= status;
 	}
 }
 
@@ -102,6 +98,9 @@ static PTEntityGroup findRegionFromFaceAppData(PTFace face)
 std::wstring getHOOPSExchangeLibraryPathW()
 {
 	wchar_t* pInstallDir = _wgetenv(L"HEXCHANGE_INSTALL_DIR");
+	if (pInstallDir == nullptr) {
+		return L"";
+	}
 	std::wstring wEnv(pInstallDir);
 	std::wstring wBin(L"\\bin\\win64_v142"); // this path relates to VS2019 64 bit platform
 	std::wstring wPath = wEnv + wBin;
@@ -193,11 +192,19 @@ int main(A3DInt32 iArgc, char** ppcArgv)
 	// Create a window to render into 
 	auto windowManager = CreatePlatformWindow();
 	WindowHandle window = windowManager->Create("TranslateToPgSolids", 100, 100, 1200, 900);
-	PTDrawable drawable;
-	windowManager->DrawableCreate(pgOpts.m_Environment, window, NULL, &drawable);
-
+	PTDrawable drawable = PV_ENTITY_NULL;
+	if (!window || windowManager->DrawableCreate(pgOpts.m_Environment, window, NULL, &drawable) != PV_STATUS_OK)
+	{
+		MY_PRINTF("Failed to create the window.\n");
+		return A3D_ERROR;
+	}
 
 	status = PFWorldCreate(pgOpts.m_Environment, NULL, &pgOpts.m_World);
+	if (status != PV_STATUS_OK)
+	{
+		handle_pg_error(status, (char*)"PFWorldCreate");
+		return status;
+	}
 
     //
     // ### PROCESS SAMPLE CODE
@@ -219,16 +226,26 @@ int main(A3DInt32 iArgc, char** ppcArgv)
 	//
 	//  Create  Polygonica Entities from imported CAD Model
 	//
-	A3DModelCreatePGWorld(sHoopsExchangeLoader.m_psModelFile, pgOpts);
+	int bridgeStatus = A3DModelCreatePGWorld(sHoopsExchangeLoader.m_psModelFile, pgOpts);
+	if (bridgeStatus != A3D_SUCCESS)
+	{
+		MY_PRINTF2("A3DModelCreatePGWorld returned error %d\n", bridgeStatus);
+		return bridgeStatus;
+	}
 
 	//
 	// Setup up view for Poloygonica graphics display
 	//
-	PTViewport vp;
+	PTViewport vp = PV_ENTITY_NULL;
 	PTPoint vp_from = { 1.0, 0.8, 0.6 };
 	PTPoint vp_to = { 0.0, 0.0, 0.0 };
 	PTVector vp_up = { 0.0, 0.0, 1.0 };
 	status = PFViewportCreate(pgOpts.m_World, &vp);
+	if (status != PV_STATUS_OK)
+	{
+		handle_pg_error(status, (char*)"PFViewportCreate");
+		return status;
+	}
 	status = PFViewportSetPinhole(vp, vp_from, vp_to, vp_up, PV_PROJ_PERSPECTIVE, 50.0);
 	PTBounds bounds;
 	PFEntityGetBoundsProperty(pgOpts.m_World, PV_WORLD_PROP_BOUNDS, bounds);
@@ -254,69 +271,85 @@ int main(A3DInt32 iArgc, char** ppcArgv)
 		printf("\n");
 	}
 
-	PTEntityGroup oldRegion = PV_ENTITY_NULL;
+	//
+	// Pick and highlight CAD faces until the user presses a key or closes the window
+	//
 
-	do
+	/* Render style for highlighted faces, created once */
+	double blue[3] = { 0.0, 0.0, 0.8 };
+	PTPolygonStyle poly_style = PV_ENTITY_NULL;
+	PTRenderStyle render_style = PV_ENTITY_NULL;
+	PFPolygonStyleCreate(pgOpts.m_Environment, &poly_style);
+	PFEntitySetColourProperty(poly_style, PV_PSTYLE_PROP_COLOUR, PV_COLOUR_DOUBLE_RGB_ARRAY, blue);
+	PFEntitySetNat32Property(poly_style, PV_PSTYLE_PROP_TRANSPARENCY, 0);
+	PFEntitySetBooleanProperty(poly_style, PV_PSTYLE_PROP_2_SIDES, TRUE);
+	PFRenderStyleCreate(pgOpts.m_Environment, &render_style);
+	PFEntitySetEntityProperty(render_style, PV_RSTYLE_PROP_POLYGON_STYLE, poly_style);
+	PFPolygonStyleDestroy(poly_style);
+
+	PTHighlight highlight = PV_ENTITY_NULL;
+	PTEntityGroup highlightedRegion = PV_ENTITY_NULL;
+
+	for (;;)
 	{
-		PTNat32 mouse_x, mouse_y;
-		windowManager->Mouse("Double click to select a face", &mouse_x, &mouse_y);
+		PTNat32 mouse_x = 0, mouse_y = 0;
+		// Mouse returns 0 for a double-click, and a non-zero value when the user quits
+		if (windowManager->Mouse("Double click to select a face, press any key to exit", &mouse_x, &mouse_y) != 0)
+			break;
 
-		PTPick pick;
+		PTPick pick = PV_ENTITY_NULL;
 		status = PFPickCreateFromScreen(drawable, vp, mouse_x, mouse_y, &pick);
-		PTPickDirectResult result;
-		status = PFPickDirect(pick, PV_PICK_TYPE_SOLID, NULL, &result);
+		if (status != PV_STATUS_OK)
+			continue;
 
-		PTEntityGroup entityGroup;
+		PTEntityGroup entityGroup = PV_ENTITY_NULL;
 		status = PFPickEntityGroup(pick, PV_PICK_TARGET_FACE, NULL, &entityGroup);
+		PFPickDestroy(pick);
+		if (status != PV_STATUS_OK || entityGroup == PV_ENTITY_NULL)
+			continue;
 
-		// Highlight a face
-		PTHighlight highlight;
+		PTEntityList list = PV_ENTITY_NULL;
+		PFEntityCreateEntityList(entityGroup, PV_ENTITY_TYPE_FACE, NULL, &list);
+		PTFace face = PFEntityListGetFirst(list);
+		PFEntityListDestroy(list, 0);
 
-		/* Setup the polygon style (once set it may be destroyed) */
-		double blue[3] = { 0.0, 0.0, 0.8 };
-		PTRenderStyle render_style;
-		PTPolygonStyle poly_style;
-		PFPolygonStyleCreate(pgOpts.m_Environment, &poly_style);
-		PFEntitySetColourProperty(poly_style, PV_PSTYLE_PROP_COLOUR,
-			PV_COLOUR_DOUBLE_RGB_ARRAY, blue);
-		PFEntitySetNat32Property(poly_style, PV_PSTYLE_PROP_TRANSPARENCY, 0);
-		PFEntitySetBooleanProperty(poly_style, PV_PSTYLE_PROP_2_SIDES, TRUE);
-
-		/* Setup a render style for the highlighted faces */
-		PFRenderStyleCreate(pgOpts.m_Environment, &render_style);
-
-		PFEntitySetEntityProperty(render_style, PV_RSTYLE_PROP_POLYGON_STYLE, poly_style);
-		PFPolygonStyleDestroy(poly_style);
-
-		if (entityGroup)
+		if (face)
 		{
-			PTEntityList list;
-			PFEntityCreateEntityList(entityGroup, PV_ENTITY_TYPE_FACE, NULL, &list);
-			PTFace face = PFEntityListGetFirst(list);
-			PFEntityListDestroy(list, 0);
-
-			if (face)
+			// Highlight every polygon that belongs to the same CAD face
+			PTSolid solid = PFEntityGetEntityProperty(face, PV_FACE_PROP_SOLID);
+			PTEntityGroup selectedRegion = findRegionFromFaceAppData(face);
+			PTHighlight newHighlight = PV_ENTITY_NULL;
+			if (PFHighlightCreate(solid, selectedRegion, &newHighlight) == PV_STATUS_OK)
 			{
-				PTSolid solid = PFEntityGetEntityProperty(face, PV_FACE_PROP_SOLID);
-				PTEntityGroup selectedRegion = findRegionFromFaceAppData(face);
-				status = PFHighlightCreate(solid, selectedRegion, &highlight);
-				if ( oldRegion != PV_ENTITY_NULL )
-					PFEntityGroupDestroy(oldRegion);
-				oldRegion = selectedRegion;
+				// Replace the previous highlight
+				if (highlight != PV_ENTITY_NULL)
+					PFHighlightDestroy(highlight);
+				if (highlightedRegion != PV_ENTITY_NULL)
+					PFEntityGroupDestroy(highlightedRegion);
+				highlight = newHighlight;
+				highlightedRegion = selectedRegion;
+				PFEntitySetEntityProperty(highlight, PV_HLIGHT_PROP_STYLE, render_style);
 			}
-
-			PFEntityGroupDestroy(entityGroup);
+			else
+			{
+				PFEntityGroupDestroy(selectedRegion);
+			}
 		}
 
-		PFEntitySetEntityProperty(highlight, PV_HLIGHT_PROP_STYLE, render_style);
-		PFRenderStyleDestroy(render_style);
-	} while (1);
-	 
+		PFEntityGroupDestroy(entityGroup);
+	}
+
 	//
 	// ### CLEAN UP
 	//
-	windowManager->Text("Press any key to terminate");
-
+	if (highlight != PV_ENTITY_NULL)
+		PFHighlightDestroy(highlight);
+	if (highlightedRegion != PV_ENTITY_NULL)
+		PFEntityGroupDestroy(highlightedRegion);
+	PFRenderStyleDestroy(render_style);
+	PFViewportDestroy(vp);
+	PFDrawableDestroy(drawable);
+	windowManager->Destroy(window);
 
 	A3DDestroyBridgeData(pgOpts);
 	status = PFWorldDestroy(pgOpts.m_World);

@@ -8,7 +8,7 @@
 
 #include <pg/pgrender.h>
 
-WindowsWindow::WindowData WindowsWindow::windowData = { 0, 0, 0, TRUE, 0, "" };
+WindowsWindow::WindowData WindowsWindow::windowData = { 0, 0, 0, TRUE, FALSE, 0, "" };
 
 LRESULT CALLBACK WindowsWindow::WinProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (hWnd == windowData.window) {
@@ -41,8 +41,17 @@ LRESULT CALLBACK WindowsWindow::WinProc(HWND hWnd, UINT message, WPARAM wParam, 
                 break;
                 
             case WM_KEYDOWN:
+                // Any key ends the sample
+                windowData.quit = TRUE;
                 windowData.loopEvents = FALSE;
                 break;
+
+            case WM_CLOSE:
+                // Closing the window ends the sample. The window is destroyed
+                // by Destroy() after the clean-up, so do not pass this on.
+                windowData.quit = TRUE;
+                windowData.loopEvents = FALSE;
+                return 0;
         }
     }
     return DefWindowProc(hWnd, message, wParam, lParam);
@@ -112,14 +121,20 @@ int WindowsWindow::Mouse(const std::string& text, PTNat32* x, PTNat32* y) {
         InvalidateRect(windowData.window, NULL, FALSE);
         windowData.text = text;
         windowData.loopEvents = TRUE;
+        windowData.quit = FALSE;
         while (windowData.loopEvents) {
             MSG msg;
-            GetMessage(&msg, windowData.window, 0, 0);
+            if (GetMessage(&msg, windowData.window, 0, 0) <= 0) {
+                windowData.quit = TRUE;
+                break;
+            }
             TranslateMessage(&msg);
             DispatchMessage(&msg);
             *x = LOWORD(windowData.mousePos);
             *y = HIWORD(windowData.mousePos);
         }
+        if (windowData.quit)
+            return 1;
     } else {
         printf("%s", text.c_str());
         if (getchar() == EOF)

@@ -623,7 +623,7 @@ INTERNAL A3DStatus get_color_from_graphic_data(const A3DGraphStyleData& sGraphSt
                                                A3D_log_func logging_function)
 {
    // Gets the inherited color information
-   A3DUns32 uiRgbColorIndex;
+   A3DUns32 uiRgbColorIndex = A3D_DEFAULT_COLOR_INDEX;
 
    if (sGraphStyleData.m_bMaterial == TRUE)
    {
@@ -633,7 +633,9 @@ INTERNAL A3DStatus get_color_from_graphic_data(const A3DGraphStyleData& sGraphSt
 
       if (isTexture)
       {
+         // Leave r, g and b unchanged: the caller's default color is used
          log(logging_function, "stExtractColorFromGraphicData can't handle textured materials", A3D_LOG_ERROR);
+         return A3D_SUCCESS;
       }
       else // Material
       {
@@ -1385,7 +1387,7 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
          }
 
          // Generate a vector of texture coordinates from the texture indices
-         for (int i = 0; i < texture_indices.size(); i++)
+         for (size_t i = 0; i < texture_indices.size(); i++)
          {
             double u = sTessData.m_pdTextureCoords[texture_indices[i]];
             double v = sTessData.m_pdTextureCoords[texture_indices[i] + 1];
@@ -1423,12 +1425,12 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
    // by the number of CAD faces in this solid
    opts->m_iTopoFaceCount += uFaceSize;
 
-   for (int i = 0; i < auIndices.size(); i++)
+   for (size_t i = 0; i < auIndices.size(); i++)
    {
       auIndices[i] = auIndices[i] / 3;
    }
 
-   for (int i = 0; i < normal_indices.size(); i++)
+   for (size_t i = 0; i < normal_indices.size(); i++)
    {
       normal_indices[i] = normal_indices[i] / 3;
    }
@@ -2850,15 +2852,18 @@ INTERNAL int A3DModelUpdateFromPGWorld(A3DAsmModelFile* pModelFile,
 //---A3DModelUpdateFromPGWorld-----------------------------------------
 #endif
 
+// Returned by find_in_list when the entity is not in the list
+#define A3D_PG_NOT_IN_LIST ((PTNat32)-1)
+
 INTERNAL PTNat32 find_in_list(PTEntity entity, PTEntityList list)
 {
    // Return the index of the entity in the list
-   // or -1 if not found
+   // or A3D_PG_NOT_IN_LIST if not found
    PTEntity list_entity = PV_ENTITY_NULL;
    PTNat32 index;
    if (list == PV_ENTITY_NULL)
    {
-      return -1;
+      return A3D_PG_NOT_IN_LIST;
    }
 
    for (index = 0, list_entity = PFEntityListGetFirst(list);
@@ -2871,7 +2876,7 @@ INTERNAL PTNat32 find_in_list(PTEntity entity, PTEntityList list)
       }
    }
 
-   return -1;
+   return A3D_PG_NOT_IN_LIST;
 }
 //---find_in_list------------------------------------------------------
 
@@ -2909,7 +2914,7 @@ INTERNAL PTStatus list_unique_solids(PTEnvironment env,
       }
 
       // Check whether the solid has already been added to the list
-      if (find_in_list(entity, solids) != -1)
+      if (find_in_list(entity, solids) != A3D_PG_NOT_IN_LIST)
       {
          continue;
       }
@@ -3173,7 +3178,7 @@ INTERNAL int PGWorldCreateA3DModel(PTEnvironment env, PTWorld world,
          continue;
       }
       prototype_index = find_in_list(solid, solids);
-      if (prototype_index < 0)
+      if (prototype_index == A3D_PG_NOT_IN_LIST)
       {
          continue;
       }
