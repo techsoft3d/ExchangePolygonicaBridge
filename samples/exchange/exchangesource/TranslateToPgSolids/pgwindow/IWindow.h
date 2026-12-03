@@ -9,6 +9,8 @@
 #ifdef _WIN32
     #include <windows.h>
     using WindowHandle = HWND;
+#elif defined(__APPLE__)
+    using WindowHandle = void*; // NSView*
 #else
     #include <X11/Xlib.h>
     using WindowHandle = Window;
