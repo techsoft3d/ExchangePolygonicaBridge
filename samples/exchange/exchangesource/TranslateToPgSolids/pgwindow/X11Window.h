@@ -21,6 +21,7 @@ private:
     static WindowData windowData;
     static int scn;
     static XWindowAttributes attribs;
+    static Atom wmDeleteWindow;
     
     Display* GetDisplay(const char* display);
     int Redraw(const std::string& text);
@@ -31,7 +32,7 @@ public:
     int Mouse(const std::string& text, PTNat32* x, PTNat32* y) override;
     int Text(const std::string& text) override;
     PTStatus Destroy(WindowHandle window) override;
-    int DrawableCreate( PTEnvironment environment, WindowHandle window,  PTDrawableOpts *options,PTDrawable * drawable);
+    int DrawableCreate(PTEnvironment environment, WindowHandle window, PTDrawableOpts* options, PTDrawable* drawable) override;
 };
 
 #endif // !_WIN32

@@ -1,0 +1,44 @@
+# macOS build of TranslateToPgSolids (Apple Silicon).
+#
+#   make -f makefile.mac
+#
+# Paths default to the HEXCHANGE_INSTALL_DIR, POLYGONICA_DIR and EXCHANGE_POLYGONICA_DIR
+# environment variables. To override them, pass PG_INSTALL_PATH, EXCHANGE_INCLUDE_PATH
+# and EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH on the command line.
+
+PG_INSTALL_PATH ?= $(POLYGONICA_DIR)
+EXCHANGE_INCLUDE_PATH ?= $(HEXCHANGE_INSTALL_DIR)/include
+EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH ?= $(EXCHANGE_POLYGONICA_DIR)/include
+
+FLAV ?= ddd_
+ARCH ?= apple/osx/arm64
+PGLIB = pgogl
+
+PG_LIB_PATH = $(PG_INSTALL_PATH)/lib/$(ARCH)/$(FLAV)
+
+SOURCES = TranslateToPgSolids.cpp pgwindow/WindowFactory.cpp pgwindow/CocoaWindow.mm
+FRAMEWORKS = -framework Cocoa -framework OpenGL -framework QuartzCore -framework CoreFoundation -framework IOKit
+
+CXX = clang++
+CXXFLAGS = -std=c++14 -DGL_SILENCE_DEPRECATION -I$(PG_INSTALL_PATH)/include -I$(EXCHANGE_INCLUDE_PATH) \
+           -I$(EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH) -Wall -Wno-unused-variable -Wno-unused-function
+LDFLAGS = -L$(PG_LIB_PATH) -l$(PGLIB) -lm -ldl -lpthread $(FRAMEWORKS)
+
+OBJECTS = $(patsubst %.mm,%.o,$(SOURCES:.cpp=.o))
+TARGET = TranslateToPgSolids
+
+all: $(TARGET)
+
+$(TARGET): $(OBJECTS)
+	$(CXX) $^ $(LDFLAGS) -o $@
+
+%.o: %.cpp
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+%.o: %.mm
+	$(CXX) $(CXXFLAGS) -fobjc-arc -c $< -o $@
+
+clean:
+	rm -f $(OBJECTS) $(TARGET)
+
+.PHONY: all clean
