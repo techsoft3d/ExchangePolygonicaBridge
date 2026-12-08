@@ -76,6 +76,34 @@ These changes can break code written against earlier versions of the bridge:
 * **`A3DPolygonicaOptions` has new members.** Recompile all code that uses the bridge.
 * **The sample reads full geometry by default.** Earlier versions read tessellation only; use `--tess-only` for the old behaviour.
 
+### CMake (all platforms)
+
+Instead of the Visual Studio solution or the makefiles, you can build the sample with CMake 3.16 or later.
+CMake reads `HEXCHANGE_INSTALL_DIR` and `POLYGONICA_DIR`, and finds the bridge header in this repository, so `EXCHANGE_POLYGONICA_DIR` is not needed.
+To use other paths, pass `-DHEXCHANGE_INSTALL_DIR=<path>` and `-DPOLYGONICA_DIR=<path>` to the first `cmake` command.
+
+From the sample folder on Linux or macOS:
+
+```
+cmake -B build
+cmake --build build
+./build/TranslateToPgSolids <CAD file>
+```
+
+For a Release build, add `-DCMAKE_BUILD_TYPE=Release` to the first command.
+
+On Windows, in PowerShell (for example the Developer PowerShell for Visual Studio 2022, which includes CMake), from the sample folder:
+
+```
+cmake -S . -B "$env:BUILD_DIR\cmake" -A x64
+cmake --build "$env:BUILD_DIR\cmake" --config Debug
+& "$env:BUILD_DIR\cmake\Debug\TranslateToPgSolids.exe" <CAD file>
+```
+
+Use a short build folder such as `BUILD_DIR`: Windows limits paths to 260 characters, and a build folder deep inside the repository can exceed it.
+For a Release build, use `--config Release`.
+To debug, open `TranslateToPgSolids.sln` in the build folder. Its command arguments are set to the micro engine sample file.
+
 ## Todo
 * Build with CMake
 * Support textures
