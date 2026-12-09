@@ -4,6 +4,13 @@
 * Set the HEXCHANGE_INSTALL_DIR environment variable to the base directory of your HOOPS Exchange installation
 * Open TranslateToPGSolids project file, don't upgrade but keep it as VS2015 (VC14)
 * Build and run
+## Running the sample
+```
+TranslateToPgSolids <input CAD file> [--geom-and-tess | --tess-only]
+```
+* `--geom-and-tess` (default) reads exact geometry and tessellation. B-rep faces are linked to their CAD surfaces, so they can be queried.
+* `--tess-only` reads tessellation only. Faster, but B-rep faces have no CAD surface.
+* Double-click a face to select it. The console reports the face it was imported from: for a B-rep face, the type of its CAD surface; for a PolyBrep face, its number of triangles, and whether the whole representation item is a single mesh.
 ## Todo
 * Support linux/macosx
 * Support edges - do not need at this time

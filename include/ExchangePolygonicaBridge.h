@@ -12,6 +12,8 @@
 *      Use the following to create Polygonica data from the model file:
 *      A3DModelCreatePGWorld, A3DDestroyBridgeWorldEntities, A3DDestroyBridgeSolids, A3DDestroyBridgeData
 *      The Polygonica data are available in the A3DPolygonicaOptions struct
+*      Use the following to find which Exchange face (B-rep or PolyBrep) a Polygonica face came from:
+*      A3DPGGetFaceInfoFromPTFace, A3DPGGetFaceInfo
 */
 #pragma once
 
@@ -29,6 +31,7 @@
 #include <unordered_map>
 #include <map>
 #include <string>
+#include <vector>
 
 //===defines===========================================================
 
@@ -74,6 +77,36 @@ enum A3D_log_level
 
 typedef void (*A3D_log_func)(std::string, A3D_log_level);
 
+// The kind of Exchange representation item a Polygonica face came from
+enum class A3DPGFaceKind
+{
+   Unknown,
+   BrepFace,      // From an A3DRiBrepModel (exact CAD surface may be available)
+   PolyBrepFace   // From an A3DRiPolyBrepModel (tessellation only, no CAD surface)
+};
+//---A3DPGFaceKind-----------------------------------------------------
+
+// Describes the Exchange face that a PTAppSurface (and therefore a PTFace) maps to.
+// One record is stored per PTAppSurface in A3DPolygonicaOptions::m_faces.
+
+struct A3DPGFaceInfo
+{
+   A3DPGFaceKind m_eKind = A3DPGFaceKind::Unknown;
+   // The B-rep or PolyBrep representation item the face belongs to
+   const A3DRiRepresentationItem* m_pRepItem = nullptr;
+   // Index of the face in the representation item's tessellation (A3DTess3DData::m_psFaceTessData)
+   A3DUns32 m_uiTessFaceIndex = 0;
+   // B-rep only: the CAD face and its orientation with respect to its shell.
+   // nullptr for PolyBrep faces, and for B-rep faces whose topology could not be
+   // matched to the tessellation (e.g. models imported with kA3DReadTessOnly).
+   A3DTopoFace* m_pTopoFace = nullptr;
+   A3DUns8 m_ucOrientation = 0;
+   // B-rep only: native scale of the B-rep, used when querying the CAD surface
+   double m_dScale = 1.0;
+};
+
+//---A3DPGFaceInfo-----------------------------------------------------
+
 struct A3DPolygonicaOptions
 {
    PTEnvironment m_Environment;
@@ -90,6 +123,12 @@ struct A3DPolygonicaOptions
    // as an RGB double array
    std::unordered_map<PTWorldEntity, A3DDouble*> m_entity_colours;
 
+   // A map relating each PTAppSurface to the Exchange face it came from
+   // (B-rep or PolyBrep). Use A3DPGGetFaceInfo / A3DPGGetFaceInfoFromPTFace to query.
+   std::map<PTAppSurface, A3DPGFaceInfo> m_faces;
+
+   // Deprecated - use m_faces. Kept for compatibility; only contains B-rep faces
+   // whose topology was matched to the tessellation.
    // A map relating each PTAppSurface to a CAD face
    std::map<PTAppSurface, A3DTopoFace*> m_surface_faces;
    // A map relating each PTAppSurface to an orientation with respect to shell (of the CAD face)
@@ -101,6 +140,10 @@ struct A3DPolygonicaOptions
    std::map<PTAppSurface, A3DUns32> m_surface_textures;
    // A map relating a PTAppSurface to a colour
    std::map<PTAppSurface, A3DDouble*> m_surface_colours;
+   // Number of Exchange faces (B-rep and PolyBrep) processed so far.
+   // This is the single source of PTAppSurface values: the faces of each
+   // representation item are numbered m_iTopoFaceCount + 1 ... m_iTopoFaceCount + n
+   // (starting at 1 so that no face has a NULL PTAppSurface).
    long m_iTopoFaceCount = 0;
 
    // A map providing one A3DGraphPictureData for each texture definition index
@@ -461,7 +504,10 @@ INTERNAL int A3DDestroyBridgeSolids(A3DPolygonicaOptions& bridge_data)
    for (auto i = bridge_data.m_parts.begin();
         i != bridge_data.m_parts.end(); i++)
    {
-      PFSolidDestroy((PTSolid)i->second);
+      if (i->second != PV_ENTITY_NULL)
+      {
+         PFSolidDestroy((PTSolid)i->second);
+      }
    }
    return A3D_SUCCESS;
 }
@@ -543,7 +589,8 @@ INTERNAL int A3DDestroyBridgeSurfacesData(A3DPolygonicaOptions& bridge_data)
    }
    bridge_data.m_surface_colours.clear();
 
-   // Clear CAD faces and orientations
+   // Clear face records, CAD faces and orientations
+   bridge_data.m_faces.clear();
    bridge_data.m_surface_faces.clear();
    bridge_data.m_surface_face_orientations.clear();
 
@@ -933,12 +980,14 @@ INTERNAL A3DStatus indices_per_face_as_triangles(A3DTess3DData sTessData,
 
    if (uFaceIndice == sTessData.m_uiFaceTessSize - 1)
    {
-      // If this is the last face, check that the triangle index data has been used up exactly
+      // If this is the last face, check that the triangle index data has been used up exactly.
+      // This is only a consistency warning: this face's triangles were read successfully,
+      // and faces are not guaranteed to be stored in order (each has its own m_uiStartTriangulated).
+      // Failing here would discard the whole mesh when it has a single face.
       if (puiTriangulatedIndexes != &sTessData.m_puiTriangulatedIndexes[sTessData.m_uiTriangulatedIndexSize])
       {
-         log(logging_function, 
-             "indices_per_face_as_triangles did not use the same number of triangle indexes as the model", A3D_LOG_ERROR);
-         return A3D_ERROR;
+         log(logging_function,
+             "indices_per_face_as_triangles did not use the same number of triangle indexes as the model", A3D_LOG_WARN);
       }
    }
 
@@ -958,23 +1007,20 @@ INTERNAL PTBoolean face_in_category_cb(PTCategory cat, PTFace face)
 //---face_in_category_cb-----------------------------------------------
 
 INTERNAL int traverse_shell(const A3DTopoShell* pShell,
-                            A3DPolygonicaOptions* pgOpts)
+                            std::vector<A3DTopoFace*>& faces,
+                            std::vector<A3DUns8>& orientations)
 {
    A3DTopoShellData sData;
    A3D_INITIALIZE_DATA(A3DTopoShellData, sData);
-   PTAppSurface app_surface;
 
    A3DInt32 iRet = A3DTopoShellGet(pShell, &sData);
    if (iRet == A3D_SUCCESS)
    {
-      // Store the surface for each CAD face in the shell
+      // Append each CAD face in the shell, and its orientation with respect to the shell
       for (A3DUns32 ui = 0; ui < sData.m_uiFaceSize; ++ui)
       {
-         // Add each CAD face to m_surface_faces with the PTAppSurface index as key
-         app_surface = (PTAppSurface)pgOpts->m_surface_faces.size();
-         pgOpts->m_surface_faces.insert(std::make_pair(app_surface, sData.m_ppFaces[ui]));
-         // Similarly store orientations with shell
-         pgOpts->m_surface_face_orientations.insert(std::make_pair(app_surface, sData.m_pucOrientationWithShell[ui]));
+         faces.push_back(sData.m_ppFaces[ui]);
+         orientations.push_back(sData.m_pucOrientationWithShell[ui]);
       }
 
       A3DTopoShellGet(NULL, &sData);
@@ -984,7 +1030,8 @@ INTERNAL int traverse_shell(const A3DTopoShell* pShell,
 //---traverse_shell----------------------------------------------------
 
 INTERNAL int traverse_connex(const A3DTopoConnex* pConnex,
-                             A3DPolygonicaOptions* pgOpts)
+                             std::vector<A3DTopoFace*>& faces,
+                             std::vector<A3DUns8>& orientations)
 {
    A3DTopoConnexData sData;
    A3D_INITIALIZE_DATA(A3DTopoConnexData, sData);
@@ -992,10 +1039,14 @@ INTERNAL int traverse_connex(const A3DTopoConnex* pConnex,
    A3DInt32 iRet = A3DTopoConnexGet(pConnex, &sData);
    if (iRet == A3D_SUCCESS)
    {
-      // Traverse each shell in the connex
+      // Traverse each shell in the connex, keeping the first failure
       for (A3DUns32 ui = 0; ui < sData.m_uiShellSize; ++ui)
       {
-         iRet = traverse_shell(sData.m_ppShells[ui], pgOpts);
+         A3DInt32 iShellRet = traverse_shell(sData.m_ppShells[ui], faces, orientations);
+         if (iRet == A3D_SUCCESS)
+         {
+            iRet = iShellRet;
+         }
       }
 
       A3DTopoConnexGet(NULL, &sData);
@@ -1005,11 +1056,14 @@ INTERNAL int traverse_connex(const A3DTopoConnex* pConnex,
 }
 //---traverse_connex---------------------------------------------------
 
-INTERNAL int get_brep_faces(const A3DRiBrepModel* pBrepModel, 
-                            A3DPolygonicaOptions *pgOpts)
+INTERNAL int get_brep_faces(const A3DRiBrepModel* pBrepModel,
+                            std::vector<A3DTopoFace*>& faces,
+                            std::vector<A3DUns8>& orientations)
 {
-   // Add to the m_faces and m_orientation vectors 
-   // of the A3DPolygonicaOptions structure from the A3DRiBrepModel
+   // Collect the CAD faces of the A3DRiBrepModel, and their orientations with
+   // respect to their shells, in connex -> shell -> face order.
+   // This is the same order as the faces of the B-rep's tessellation
+   // (A3DTess3DData::m_psFaceTessData), which the caller checks.
    A3DRiBrepModelData sBrepData;
    A3DTopoBrepDataData sBrepDataData;
    A3D_INITIALIZE_DATA(A3DRiBrepModelData, sBrepData);
@@ -1022,10 +1076,14 @@ INTERNAL int get_brep_faces(const A3DRiBrepModel* pBrepModel,
       iRet = A3DTopoBrepDataGet(sBrepData.m_pBrepData, &sBrepDataData);
       if (iRet == A3D_SUCCESS)
       {
-         // Traverse each connex in the Brep
+         // Traverse each connex in the Brep, keeping the first failure
          for (A3DUns32 ui = 0; ui < sBrepDataData.m_uiConnexSize; ++ui)
          {
-            iRet = traverse_connex(sBrepDataData.m_ppConnexes[ui], pgOpts);
+            A3DInt32 iConnexRet = traverse_connex(sBrepDataData.m_ppConnexes[ui], faces, orientations);
+            if (iRet == A3D_SUCCESS)
+            {
+               iRet = iConnexRet;
+            }
          }
 
          A3DTopoBrepDataGet(NULL, &sBrepDataData);
@@ -1273,28 +1331,40 @@ INTERNAL double get_brep_scale(A3DRiBrepModel* pBrepModel, double default_scale)
 \return A3D_SUCCESS - Operation succeeded
   A3D_PG_NOT_INITIALIZED - Polygonica was not unlocked or initialized correctly
   A3D_PG_INVALID_RI - Representation item is unsupported type
-  A3D_PG_ERROR - Internal polygonica error
+  A3D_PG_ERROR - No tessellation could be read, or Polygonica failed to create the solid.
+                 *solid is set to PV_ENTITY_NULL.
+
+Each Exchange tessellation face (B-rep or PolyBrep) is given a unique PTAppSurface and
+recorded in opts->m_faces (see A3DPGGetFaceInfo). Faces that cannot be read are logged
+and left out of the solid.
 */
-INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem* ri, 
-                                                  A3DGraphStyleData &sParentStyleData, 
-                                                  PTSolid* solid, 
-                                                  A3DPolygonicaOptions* opts, 
+INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem* ri,
+                                                  A3DGraphStyleData &sParentStyleData,
+                                                  PTSolid* solid,
+                                                  A3DPolygonicaOptions* opts,
                                                   A3D_log_func logging_function = nullptr)
 {
+   *solid = PV_ENTITY_NULL;
+
    A3DEEntityType eType;
    CHECK_A3DSTATUS(A3DEntityGetType(ri, &eType), logging_function, "A3DRiRepresentationItemCreatePTSolid - failed to get type of representation item");
    if (eType != A3DEEntityType::kA3DTypeRiBrepModel && eType != A3DEEntityType::kA3DTypeRiPolyBrepModel) return A3D_PG_INVALID_RI;
 
-   // Store A3DTopoFace and orientation data in the A3DPolygonicaOptions structure
-   // for optional later query (only applied to Brep representation items)
-   // Each face will be stored (for all Brep items), associated with a PTAppSurface
-   if (eType == A3DEEntityType::kA3DTypeRiBrepModel)
+   const bool isBrep = (eType == A3DEEntityType::kA3DTypeRiBrepModel);
+
+   // B-rep only: collect the CAD faces (in tessellation order) so that each
+   // tessellation face can be linked to its A3DTopoFace for later query
+   std::vector<A3DTopoFace*> brepFaces;
+   std::vector<A3DUns8> brepOrientations;
+   double brepScale = 1.0;
+   if (isBrep)
    {
       // Add to vector of A3DRiBrepModels
       opts->m_breps.push_back((A3DRiBrepModel*)ri);
-      // Associate CAD faces with app surface indices in m_surface_faces
-      get_brep_faces(ri, opts);
+      get_brep_faces(ri, brepFaces, brepOrientations);
       // Retrieve the scale for the BRep (required for subsequent points query)
+      brepScale = get_brep_scale((A3DRiBrepModel*)ri, 1.0);
+      // Deprecated single scale, kept for compatibility (last B-rep wins)
       opts->m_scale = get_brep_scale((A3DRiBrepModel*)ri, opts->m_scale);
    }
 
@@ -1307,11 +1377,48 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
 
    A3DTess3DData sTessData;
    A3D_INITIALIZE_DATA(A3DTess3DData, sTessData);
-   A3DTess3DGet(sRiData.m_pTessBase, &sTessData);
+   A3DStatus iTessRet = A3DTess3DGet(sRiData.m_pTessBase, &sTessData);
 
    A3DTessBaseData sBaseTessData;
    A3D_INITIALIZE_DATA(A3DTessBaseData, sBaseTessData);
-   A3DTessBaseGet(sRiData.m_pTessBase, &sBaseTessData);
+   A3DStatus iBaseTessRet = A3DTessBaseGet(sRiData.m_pTessBase, &sBaseTessData);
+
+   if (sRiData.m_pTessBase == NULL || iTessRet != A3D_SUCCESS || iBaseTessRet != A3D_SUCCESS)
+   {
+      log(logging_function, std::string("A3DRiRepresentationItemCreatePTSolid - ") +
+          (isBrep ? "B-rep" : "PolyBrep") + " has no readable 3D tessellation, no solid created",
+          A3D_LOG_ERROR);
+      A3DRiRepresentationItemGet(NULL, &sRiData);
+      A3DTess3DGet(NULL, &sTessData);
+      A3DTessBaseGet(NULL, &sBaseTessData);
+      return A3D_PG_ERROR;
+   }
+
+   // B-rep faces can only be linked to tessellation faces if there is one CAD face
+   // per tessellation face. Otherwise the faces are still created and recorded as
+   // B-rep faces, but without a CAD face (so they cannot be wrongly linked).
+   bool linkBrepFaces = false;
+   if (isBrep)
+   {
+      if (brepFaces.size() == sTessData.m_uiFaceTessSize)
+      {
+         linkBrepFaces = true;
+      }
+      else if (brepFaces.empty())
+      {
+         log(logging_function, "A3DRiRepresentationItemCreatePTSolid - B-rep has no topology "
+             "(e.g. imported with kA3DReadTessOnly); faces cannot be queried against CAD surfaces",
+             A3D_LOG_INFO);
+      }
+      else
+      {
+         log(logging_function, "A3DRiRepresentationItemCreatePTSolid - B-rep has " +
+             std::to_string(brepFaces.size()) + " CAD faces but " +
+             std::to_string(sTessData.m_uiFaceTessSize) +
+             " tessellation faces; faces will not be linked to CAD surfaces",
+             A3D_LOG_WARN);
+      }
+   }
 
    // Get vertex indices, normals and (if present) texture coordinates
 
@@ -1323,20 +1430,51 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
    std::vector<float> texture_coords;
    PTTextureCoordinateFormat texture_coord_format = PV_TEXTURE_COORD_NULL;
 
-   unsigned uTopoFace, uFaceSize = sTessData.m_uiFaceTessSize, uFaceAppData = 0;
+   unsigned uTopoFace, uFaceSize = sTessData.m_uiFaceTessSize;
    for (uTopoFace = 0; uTopoFace < uFaceSize; uTopoFace++)
    {
       std::vector<PTInt32> texture_indices;
 
-      // Extract vertex indices, normal indices and (if present) texture indices
-      // from the topo face
-      indices_per_face_as_triangles(sTessData, uTopoFace, 
-                                    auIndices, normal_indices, texture_indices, 
-                                    logging_function);
+      // A unique PTAppSurface for this face, taken from the single face counter.
+      // Starts at 1 so that no face has a NULL PTAppSurface.
+      PTAppSurface app_surface = (PTPointer)(PTNat64)(opts->m_iTopoFaceCount + uTopoFace + 1);
 
-      // Add a unique index for the topo face for use as PTAppSurface
-      // one for each Polygonica face (polygon) in the topo face
-      PTAppSurface app_surface = (PTPointer)(PTNat64)(opts->m_iTopoFaceCount + uTopoFace);
+      // Record which Exchange face this PTAppSurface maps to.
+      // The same key is used for the deprecated m_surface_faces maps, so they always agree.
+      A3DPGFaceInfo faceInfo;
+      faceInfo.m_eKind = isBrep ? A3DPGFaceKind::BrepFace : A3DPGFaceKind::PolyBrepFace;
+      faceInfo.m_pRepItem = ri;
+      faceInfo.m_uiTessFaceIndex = uTopoFace;
+      if (linkBrepFaces)
+      {
+         faceInfo.m_pTopoFace = brepFaces[uTopoFace];
+         faceInfo.m_ucOrientation = brepOrientations[uTopoFace];
+         faceInfo.m_dScale = brepScale;
+         opts->m_surface_faces[app_surface] = faceInfo.m_pTopoFace;
+         opts->m_surface_face_orientations[app_surface] = faceInfo.m_ucOrientation;
+      }
+      opts->m_faces[app_surface] = faceInfo;
+
+      // Extract vertex indices, normal indices and (if present) texture indices
+      // from the face. If the face cannot be read, discard anything partly
+      // extracted so the face is left out completely rather than half-built.
+      const size_t uIndicesBefore = auIndices.size();
+      const size_t uNormalIndicesBefore = normal_indices.size();
+      A3DStatus iFaceRet = indices_per_face_as_triangles(sTessData, uTopoFace,
+                                                         auIndices, normal_indices, texture_indices,
+                                                         logging_function);
+      if (iFaceRet != A3D_SUCCESS)
+      {
+         auIndices.resize(uIndicesBefore);
+         normal_indices.resize(uNormalIndicesBefore);
+         log(logging_function, std::string("A3DRiRepresentationItemCreatePTSolid - ") +
+             (isBrep ? "B-rep" : "PolyBrep") + " face " + std::to_string(uTopoFace) +
+             " could not be read and is missing from the solid",
+             A3D_LOG_ERROR);
+         continue;
+      }
+
+      // One PTAppSurface for each Polygonica face (triangle) in this face
       faceAppSurface.insert(faceAppSurface.end(),
                             auIndices.size() / 3 - faceAppSurface.size(),
                             app_surface);
@@ -1419,9 +1557,25 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
       }
    }
 
-   // Increment the CAD face count in the output structure
-   // by the number of CAD faces in this solid
+   // Advance the single face counter past every face of this representation item
+   // (including any that could not be read), so PTAppSurfaces are never reused
    opts->m_iTopoFaceCount += uFaceSize;
+
+   if (auIndices.empty())
+   {
+      // With no tessellation faces there is no description of how the triangle
+      // index buffer is laid out, so no triangles can be read
+      log(logging_function, std::string("A3DRiRepresentationItemCreatePTSolid - ") +
+          (isBrep ? "B-rep" : "PolyBrep") +
+          (uFaceSize == 0 ? " tessellation has no faces (m_uiFaceTessSize = 0)"
+                          : " tessellation has no readable triangles") +
+          ", no solid created",
+          A3D_LOG_ERROR);
+      A3DRiRepresentationItemGet(NULL, &sRiData);
+      A3DTess3DGet(NULL, &sTessData);
+      A3DTessBaseGet(NULL, &sBaseTessData);
+      return A3D_PG_ERROR;
+   }
 
    for (int i = 0; i < auIndices.size(); i++)
    {
@@ -1455,8 +1609,12 @@ INTERNAL int A3DRiRepresentationItemCreatePTSolid(const A3DRiRepresentationItem*
                                   &meshOpts,
                                   solid);                            // Resultant PG solid
 
-   // TODO: Should a failure here set iRet to a failure status?
    CHECK_PTSTATUS(status, logging_function, "A3DRiRepresentationItemCreatePTSolid - PFSolidCreateFromMesh");
+   if (status != PV_STATUS_OK)
+   {
+      *solid = PV_ENTITY_NULL;
+      iRet = (A3DStatus)A3D_PG_ERROR;
+   }
 
    // Create a group of polygons for each surface in the solid
    if (status == PV_STATUS_OK)
@@ -1711,16 +1869,23 @@ INTERNAL int traverse_rep_item(const A3DRiRepresentationItem* pRepItem,
          A3DRiRepresentationItemGet(NULL, &sData);
 
          // Create a PTSolid and add a representation item / solid pair to the output map m_parts
-         PTSolid solid;
+         PTSolid solid = PV_ENTITY_NULL;
          if (pgOpts.m_parts.find(pRepItem) == pgOpts.m_parts.end())
          {
-            iRet = A3DRiRepresentationItemCreatePTSolid(pRepItem, sAttrData.m_sStyle, 
-                                                        &solid, &pgOpts);
+            iRet = A3DRiRepresentationItemCreatePTSolid(pRepItem, sAttrData.m_sStyle,
+                                                        &solid, &pgOpts, logging_function);
+            // Store even a failed (NULL) solid so other instances do not retry
             pgOpts.m_parts.insert(std::make_pair(pRepItem, solid));
          }
          else
          {
             solid = pgOpts.m_parts[pRepItem];
+         }
+
+         // No solid could be created for this representation item (already logged)
+         if (solid == PV_ENTITY_NULL)
+         {
+            break;
          }
 
          // Create a world entity for this representation item instance
@@ -3361,32 +3526,87 @@ INTERNAL PTStatus A3DTopoFaceQuery(A3DTopoFace *pFace, A3DUns8 orientation, A3DD
 }
 //---A3DTopoFaceQuery--------------------------------------------------
 
+/*!
+\brief Returns which Exchange face (B-rep or PolyBrep) a PTAppSurface maps to
+\param pgOpts Structure created on model import using A3DModelCreatePGWorld
+\param app_surface The PTAppSurface (e.g. from PV_FACE_PROP_APP_SURFACE of a PTFace)
+\param info [out] The face record. info->m_eKind is BrepFace or PolyBrepFace;
+            info->m_pTopoFace is non-NULL only for B-rep faces linked to a CAD face.
+\return A3D_SUCCESS - Face found
+  A3D_ERROR - info is NULL, or app_surface was not created by the bridge
+*/
+INTERNAL A3DStatus A3DPGGetFaceInfo(const A3DPolygonicaOptions& pgOpts,
+                                    PTAppSurface app_surface,
+                                    A3DPGFaceInfo* info)
+{
+   if (info == NULL)
+   {
+      return A3D_ERROR;
+   }
+
+   auto search = pgOpts.m_faces.find(app_surface);
+   if (search == pgOpts.m_faces.end())
+   {
+      *info = A3DPGFaceInfo();
+      return A3D_ERROR;
+   }
+
+   *info = search->second;
+   return A3D_SUCCESS;
+}
+//---A3DPGGetFaceInfo--------------------------------------------------
+
+/*!
+\brief Returns which Exchange face (B-rep or PolyBrep) a Polygonica face belongs to,
+       e.g. a face selected by picking
+\param pgOpts Structure created on model import using A3DModelCreatePGWorld
+\param face The PTFace (polygon)
+\param info [out] The face record, see A3DPGGetFaceInfo
+\return A3D_SUCCESS - Face found
+  A3D_ERROR - info is NULL, face is NULL, or face was not created by the bridge
+*/
+INTERNAL A3DStatus A3DPGGetFaceInfoFromPTFace(const A3DPolygonicaOptions& pgOpts,
+                                              PTFace face,
+                                              A3DPGFaceInfo* info)
+{
+   if (info == NULL)
+   {
+      return A3D_ERROR;
+   }
+   if (face == PV_ENTITY_NULL)
+   {
+      *info = A3DPGFaceInfo();
+      return A3D_ERROR;
+   }
+
+   PTAppSurface app_surface = (PTAppSurface)PFEntityGetPointerProperty(face, PV_FACE_PROP_APP_SURFACE);
+   return A3DPGGetFaceInfo(pgOpts, app_surface, info);
+}
+//---A3DPGGetFaceInfoFromPTFace----------------------------------------
+
 INTERNAL PTStatus PGAppSurfaceQuery(PTAppSurface app_surface,
                                     A3DPolygonicaOptions& pgOpts,
                                     PTPoint point,
                                     PTPoint closest_point,
                                     PTVector normal)
 {
-   // Return the closest point on the CAD surface indicated by the PTAppSurface 
+   // Return the closest point on the CAD surface indicated by the PTAppSurface
    // and the normal to the surface at that point
-   // The pgOpts structure is used to determine the CAD surface (A3DTopoFace and orientation) 
+   // The pgOpts structure is used to determine the CAD surface (A3DTopoFace and orientation)
    // from the PTAppSurface
-   // Returns PV_SURF_QUERY_STATUS_NO_NORMAL | PV_SURF_QUERY_STATUS_NO_POINT on failure
+   // Returns PV_SURF_QUERY_STATUS_NO_NORMAL | PV_SURF_QUERY_STATUS_NO_POINT on failure,
+   // including for PolyBrep faces, which have no CAD surface
 
-   A3DTopoFace* pFace = pgOpts.m_surface_faces[app_surface];
-   A3DUns8 orientation;
-   A3DDouble scale;
-
-   if (pFace == NULL)
+   A3DPGFaceInfo info;
+   if (A3DPGGetFaceInfo(pgOpts, app_surface, &info) != A3D_SUCCESS ||
+       info.m_eKind != A3DPGFaceKind::BrepFace ||
+       info.m_pTopoFace == NULL)
    {
       return PV_SURF_QUERY_STATUS_NO_NORMAL | PV_SURF_QUERY_STATUS_NO_POINT;
    }
 
-   orientation = pgOpts.m_surface_face_orientations[app_surface];
-
-   // Convert from model scale (m or mm) to m
-   scale = pgOpts.m_scale;
-
-   return A3DTopoFaceQuery(pFace, orientation, scale, point, closest_point, normal);
+   // Convert from the B-rep's native scale (m or mm) to m
+   return A3DTopoFaceQuery(info.m_pTopoFace, info.m_ucOrientation, info.m_dScale,
+                           point, closest_point, normal);
 }
 //---PGAppSurfaceQuery-------------------------------------------------

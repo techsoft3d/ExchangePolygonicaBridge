@@ -34,6 +34,9 @@
 .vs/
 .vscode/
 
+# Build output (BUILD_DIR)
+/build/
+
 # Exchange
 /bin/
 /documentation/
