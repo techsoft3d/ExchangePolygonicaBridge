@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>ExchangePolygonicaBridge developer guide</title>
+<!-- Generated from DEVELOPER_GUIDE.md. Edit the markdown, then regenerate this file. -->
+<style>
+body{font-family:Segoe UI,Arial,sans-serif;max-width:980px;margin:2rem auto;padding:0 1.5rem;line-height:1.55;color:#1f2328}
+h1,h2{border-bottom:1px solid #d0d7de;padding-bottom:.3em}
+table{border-collapse:collapse;margin:1em 0;width:100%;font-size:.93em}
+th,td{border:1px solid #d0d7de;padding:6px 10px;vertical-align:top;text-align:left}
+th{background:#f6f8fa}
+code{background:#eff1f3;padding:.1em .35em;border-radius:4px;font-size:.9em}
+pre{background:#f6f8fa;padding:1em;border-radius:6px;overflow:auto}
+pre code{background:none;padding:0}
+.mermaid{background:#fff;text-align:center}
+</style>
+</head><body>
+<h1>ExchangePolygonicaBridge developer guide</h1>
+<p>This guide explains how the bridge works inside: its data structures, how a model is read from HOOPS Exchange into Polygonica, how Polygonica data are written back to Exchange, and how entities in one map to entities in the other. It is for developers changing the bridge or building on it. For building and running the sample, see the <a href="../README.md">README</a>.</p>
+<p>All references are to <code>include/ExchangePolygonicaBridge.h</code> unless stated otherwise.</p>
+<h2>1. Design at a glance</h2>
+<ul>
+<li><strong>Header only.</strong> The whole bridge is one header. Include it after the Exchange headers (<code>A3DSDKIncludes.h</code>) and the Polygonica headers (<code>pg/pgapi.h</code>, and <code>pg/pgrender.h</code> if you use Polygonica rendering).</li>
+<li><strong>No classes.</strong> The bridge is a set of free functions plus a few plain structs. All functions are declared <code>INTERNAL</code>, which is <code>inline</code> in C++, so the header can be included in several source files.</li>
+<li><strong>One state struct.</strong> Everything the bridge creates or needs to remember is kept in an <code>A3DPolygonicaOptions</code> that you own and pass to each call.</li>
+<li><strong>The caller owns the libraries.</strong> The bridge does not initialise or terminate Exchange or Polygonica, load files, or create the Polygonica environment and world. You do that, then hand the bridge a loaded <code>A3DAsmModelFile</code> and an <code>A3DPolygonicaOptions</code> with <code>m_Environment</code> and <code>m_World</code> set.</li>
+<li><strong>Naming.</strong> Functions meant for applications start with <code>A3D</code> or <code>PG</code> (<code>A3DModelCreatePGWorld</code>, <code>A3DPGGetFaceInfo</code>, <code>PGWorldCreateA3DModel</code>). Lower-case names (<code>traverse_rep_item</code>, <code>create_tessellation</code>) are internal helpers, although C++ does not stop you calling them.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Direction</th>
+<th>Entry point</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Exchange to Polygonica</td>
+<td><code>A3DModelCreatePGWorld</code></td>
+<td>Solids and world entities in your <code>PTWorld</code>, plus maps in <code>A3DPolygonicaOptions</code></td>
+</tr>
+<tr>
+<td>Polygonica to Exchange (new model)</td>
+<td><code>PGWorldCreateA3DModel</code></td>
+<td>A new <code>A3DAsmModelFile</code> built from a <code>PTWorld</code></td>
+</tr>
+<tr>
+<td>Polygonica to Exchange (one solid)</td>
+<td><code>PGSolidCreateA3DModel</code></td>
+<td>A new <code>A3DAsmModelFile</code> containing one solid</td>
+</tr>
+<tr>
+<td>Polygonica to Exchange (update)</td>
+<td><code>A3DModelUpdateFromPGWorld</code></td>
+<td>The original model file, with its parts' geometry replaced by the current Polygonica solids</td>
+</tr>
+<tr>
+<td>Query</td>
+<td><code>A3DPGGetFaceInfoFromPTFace</code>, <code>A3DPGGetFaceInfo</code></td>
+<td>Which Exchange face a Polygonica face came from</td>
+</tr>
+<tr>
+<td>Query</td>
+<td><code>PGAppSurfaceQuery</code></td>
+<td>Closest point and normal on the CAD surface of a B-rep face</td>
+</tr>
+<tr>
+<td>Cleanup</td>
+<td><code>A3DDestroyBridgeData</code> and friends</td>
+<td>Frees the bridge's own data</td>
+</tr>
+</tbody></table>
+<h2>2. Types</h2>
+<h3>2.1 <code>A3DPolygonicaOptions</code></h3>
+<p>The bridge's state. You set the first two members; the bridge fills in the rest.</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Type</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>m_Environment</code></td>
+<td><code>PTEnvironment</code></td>
+<td>Set by you. The Polygonica environment the solids are created in</td>
+</tr>
+<tr>
+<td><code>m_World</code></td>
+<td><code>PTWorld</code></td>
+<td>Set by you. The world the world entities are added to</td>
+</tr>
+<tr>
+<td><code>m_parts</code></td>
+<td><code>unordered_map&lt;const A3DRiRepresentationItem*, PTSolid&gt;</code></td>
+<td>One solid per representation item. A solid is shared by every instance of the item. The value is <code>PV_ENTITY_NULL</code> for items that produced no mesh</td>
+</tr>
+<tr>
+<td><code>m_entities</code></td>
+<td><code>vector&lt;PTWorldEntity&gt;</code></td>
+<td>One world entity per instance of a representation item, in traversal order</td>
+</tr>
+<tr>
+<td><code>m_paths</code></td>
+<td><code>unordered_map&lt;PTWorldEntity, vector&lt;void*&gt;*&gt;</code></td>
+<td>For each world entity, the assembly path that led to it: the product occurrences (not prototypes) and the part definition, as raw Exchange pointers</td>
+</tr>
+<tr>
+<td><code>m_entity_colours</code></td>
+<td><code>unordered_map&lt;PTWorldEntity, A3DDouble*&gt;</code></td>
+<td>Each world entity's colour (RGB, 0 to 1), from the cascaded style of the instance</td>
+</tr>
+<tr>
+<td><code>m_faces</code></td>
+<td><code>map&lt;PTAppSurface, A3DPGFaceInfo&gt;</code></td>
+<td>One record per Exchange tessellation face: which representation item and face it came from, and for B-rep faces the CAD face. See 2.2</td>
+</tr>
+<tr>
+<td><code>m_surface_faces</code>, <code>m_surface_face_orientations</code></td>
+<td><code>map&lt;PTAppSurface, ...&gt;</code></td>
+<td><strong>Deprecated</strong>; use <code>m_faces</code>. The CAD face and its orientation, for linked B-rep faces only</td>
+</tr>
+<tr>
+<td><code>m_surface_groups</code></td>
+<td><code>map&lt;PTAppSurface, PTEntityGroup&gt;</code></td>
+<td>For each face key, a group of the Polygonica faces (triangles) that came from it. Built when the solid is created; it does not follow later Polygonica operations</td>
+</tr>
+<tr>
+<td><code>m_surface_colours</code></td>
+<td><code>map&lt;PTAppSurface, A3DDouble*&gt;</code></td>
+<td>Faces with their own colour style</td>
+</tr>
+<tr>
+<td><code>m_surface_textures</code></td>
+<td><code>map&lt;PTAppSurface, A3DUns32&gt;</code></td>
+<td>Faces with a texture: the Exchange texture definition index</td>
+</tr>
+<tr>
+<td><code>m_texture_palette</code></td>
+<td><code>map&lt;A3DUns32, A3DGraphPictureData*&gt;</code></td>
+<td>The picture for each texture definition index used</td>
+</tr>
+<tr>
+<td><code>m_iTopoFaceCount</code></td>
+<td><code>long</code></td>
+<td>The face counter that face keys are taken from (see 4.4)</td>
+</tr>
+<tr>
+<td><code>m_breps</code></td>
+<td><code>vector&lt;A3DRiBrepModel*&gt;</code></td>
+<td>Every B-rep representation item read</td>
+</tr>
+<tr>
+<td><code>m_scale</code></td>
+<td><code>double</code></td>
+<td>Kept for compatibility: the native scale of the last B-rep read. The surface query uses each face's own <code>m_dScale</code> instead</td>
+</tr>
+</tbody></table>
+<h3>2.2 <code>A3DPGFaceInfo</code> and <code>A3DPGFaceKind</code></h3>
+<p>The record stored in <code>m_faces</code> for each face key.</p>
+<table>
+<thead>
+<tr>
+<th>Member</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>m_eKind</code></td>
+<td><code>BrepFace</code> (from an <code>A3DRiBrepModel</code>), <code>PolyBrepFace</code> (from an <code>A3DRiPolyBrepModel</code>), or <code>Unknown</code></td>
+</tr>
+<tr>
+<td><code>m_pRepItem</code></td>
+<td>The representation item the face belongs to</td>
+</tr>
+<tr>
+<td><code>m_uiTessFaceIndex</code></td>
+<td>The face's 0-based index in that item's tessellation (<code>A3DTess3DData::m_psFaceTessData</code>)</td>
+</tr>
+<tr>
+<td><code>m_pTopoFace</code></td>
+<td>B-rep only: the CAD face (<code>A3DTopoFace</code>). NULL for PolyBrep faces, and for B-rep faces that could not be linked (see 4.3)</td>
+</tr>
+<tr>
+<td><code>m_ucOrientation</code></td>
+<td>B-rep only: the face's orientation in its shell (0 means opposite to the shell)</td>
+</tr>
+<tr>
+<td><code>m_dScale</code></td>
+<td>B-rep only: the B-rep's native modelling scale, used by the surface query</td>
+</tr>
+</tbody></table>
+<p><code>m_pRepItem</code> and <code>m_pTopoFace</code> point into the Exchange model. They are only valid while the model file is loaded.</p>
+<h3>2.3 Logging and return codes</h3>
+<ul>
+<li><strong>Logging.</strong> Most functions take an optional <code>A3D_log_func</code>, <code>void (*)(std::string, A3D_log_level)</code>, with levels <code>A3D_LOG_INFO</code>, <code>A3D_LOG_WARN</code> and <code>A3D_LOG_ERROR</code>. Pass <code>nullptr</code> (the default) for no logging. Exchange and Polygonica errors are reported through it by <code>CHECK_A3DSTATUS</code> and <code>CHECK_PTSTATUS</code>.</li>
+<li><strong>Return codes.</strong> Functions return Exchange status codes (<code>A3D_SUCCESS</code> and so on) or the bridge's own: <code>A3D_PG_NOT_INITIALIZED</code> (1), <code>A3D_PG_INVALID_RI</code> (2, the representation item is not a B-rep or PolyBrep), and <code>A3D_PG_ERROR</code> (3, no usable tessellation, or a Polygonica call failed).</li>
+</ul>
+<h3>2.4 Internal structs</h3>
+<ul>
+<li><code>MiscCascadedAttributesGuard</code> deletes an <code>A3DMiscCascadedAttributes</code> when it goes out of scope.</li>
+<li><code>PolygonList</code> and <code>PGMeshCallbackData</code> collect a solid's triangles, sorted by face key, while writing to Exchange (see 6.2).</li>
+</ul>
+<h2>3. Entity mapping</h2>
+<h3>3.1 Exchange to Polygonica</h3>
+<table>
+<thead>
+<tr>
+<th>Exchange</th>
+<th>Polygonica</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>A3DAsmModelFile</code></td>
+<td>The contents of your <code>PTWorld</code></td>
+<td>The bridge adds to the world you created</td>
+</tr>
+<tr>
+<td><code>A3DAsmProductOccurrence</code></td>
+<td>An entry in the world entity's path (<code>m_paths</code>); its location becomes part of the world entity's transform</td>
+<td>Prototype and external-data occurrences are followed but not added to the path</td>
+</tr>
+<tr>
+<td><code>A3DAsmPartDefinition</code></td>
+<td>An entry in the path</td>
+<td></td>
+</tr>
+<tr>
+<td><code>A3DRiSet</code></td>
+<td>Nothing of its own</td>
+<td>Traversed; its transform and attributes cascade to its children</td>
+</tr>
+<tr>
+<td><code>A3DRiBrepModel</code>, <code>A3DRiPolyBrepModel</code></td>
+<td>One <code>PTSolid</code> (<code>m_parts</code>)</td>
+<td>Created once, from the item's tessellation</td>
+</tr>
+<tr>
+<td>Each instance of a representation item</td>
+<td>One <code>PTWorldEntity</code> (<code>m_entities</code>)</td>
+<td>Transform: all locations and coordinate systems from the root down. Colour: the cascaded style (<code>m_entity_colours</code>)</td>
+</tr>
+<tr>
+<td><code>A3DTessFaceData</code> (one tessellation face)</td>
+<td>The triangles (<code>PTFace</code>) that share one face key (<code>PTAppSurface</code>)</td>
+<td>Plus a record in <code>m_faces</code> and a group in <code>m_surface_groups</code></td>
+</tr>
+<tr>
+<td><code>A3DTopoFace</code> (B-rep)</td>
+<td>No Polygonica entity</td>
+<td>Linked through <code>A3DPGFaceInfo::m_pTopoFace</code>, and used by <code>PGAppSurfaceQuery</code></td>
+</tr>
+<tr>
+<td>Triangles, fans and strips</td>
+<td>Triangle faces</td>
+<td>Fans and strips are converted to triangles</td>
+</tr>
+<tr>
+<td>Vertex coordinates and normals</td>
+<td>The solid's vertices and vertex normals</td>
+<td>In the representation item's own coordinates; placement is on the world entity</td>
+</tr>
+<tr>
+<td>Face colour style</td>
+<td><code>PV_FACE_PROP_COLOUR</code> on the face's triangles</td>
+<td>Applied automatically at the end of <code>A3DModelCreatePGWorld</code></td>
+</tr>
+<tr>
+<td>Texture material and texture coordinates</td>
+<td>Texture coordinates on the solid; picture in <code>m_texture_palette</code></td>
+<td><code>PTTexture</code>s are only created and applied by <code>set_pg_textures</code> (see 4.6)</td>
+</tr>
+<tr>
+<td>Names</td>
+<td>Not copied</td>
+<td>Read them from the pointers in <code>m_paths</code> with <code>A3DGetName</code></td>
+</tr>
+<tr>
+<td>Other representation items (curves, point sets, markups, PMI)</td>
+<td>Ignored</td>
+<td></td>
+</tr>
+</tbody></table>
+<h3>3.2 Polygonica to Exchange</h3>
+<table>
+<thead>
+<tr>
+<th>Polygonica</th>
+<th>Exchange</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>PTWorld</code></td>
+<td><code>A3DAsmModelFile</code> with one root product occurrence</td>
+<td><code>PGWorldCreateA3DModel</code></td>
+</tr>
+<tr>
+<td>Each distinct <code>PTSolid</code></td>
+<td>A prototype <code>A3DAsmProductOccurrence</code>, holding an <code>A3DAsmPartDefinition</code>, holding an <code>A3DRiPolyBrepModel</code> with an <code>A3DTess3D</code></td>
+<td>Always a PolyBrep: exact CAD geometry is not written back</td>
+</tr>
+<tr>
+<td>Each <code>PTWorldEntity</code></td>
+<td>An instance <code>A3DAsmProductOccurrence</code>: a reference to its solid's prototype, plus its transform as an <code>A3DMiscGeneralTransformation</code></td>
+<td>Plus a colour (see 6.3)</td>
+</tr>
+<tr>
+<td>Triangles that share a face key (<code>PTAppSurface</code>)</td>
+<td>One <code>A3DTessFaceData</code> (triangles)</td>
+<td>Triangles with no face key all become one face</td>
+</tr>
+<tr>
+<td><code>PV_FACE_PROP_COLOUR</code></td>
+<td>A style on the <code>A3DTessFaceData</code></td>
+<td>Taken from the first coloured triangle of each face</td>
+</tr>
+<tr>
+<td>Vertex normals</td>
+<td>Tessellation normals</td>
+<td>One normal per triangle corner</td>
+</tr>
+<tr>
+<td>World entity colour</td>
+<td>A style on the instance occurrence</td>
+<td>Only when the part has no face colours</td>
+</tr>
+<tr>
+<td>Textures, names, edges</td>
+<td>Not written</td>
+<td></td>
+</tr>
+</tbody></table>
+<h2>4. Reading a model (Exchange to Polygonica)</h2>
+<h3>4.1 What the application does</h3>
+<pre><code class="language-cpp">A3DPolygonicaOptions pgOpts;
+PFEnvironmentCreate(&amp;envOptions, &amp;pgOpts.m_Environment);
+PFWorldCreate(pgOpts.m_Environment, NULL, &amp;pgOpts.m_World);
+
+// modelFile: an A3DAsmModelFile loaded with HOOPS Exchange
+A3DModelCreatePGWorld(modelFile, pgOpts, myLogger);
+
+// Use pgOpts.m_entities, m_parts, m_faces ...
+
+A3DDestroyBridgeData(pgOpts);
+PFWorldDestroy(pgOpts.m_World);
+PFEnvironmentDestroy(pgOpts.m_Environment);
+</code></pre>
+<p>The sample (<code>TranslateToPgSolids.cpp</code>) does exactly this.</p>
+<p><strong>Load with tessellation.</strong> The bridge builds solids from Exchange's tessellation, so load the model with <code>kA3DReadGeomAndTess</code> or <code>kA3DReadTessOnly</code>. Use <code>kA3DReadGeomAndTess</code> if you want B-rep faces linked to their CAD surfaces.</p>
+<h3>4.2 Traversal</h3>
+<div class="mermaid" data-processed="true"><svg id="mermaid-1797437499225" width="100%" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" class="flowchart" style="max-width: 834.574951171875px;" viewBox="0.00000762939453125 0 834.574951171875 630" role="graphics-document document" aria-roledescription="flowchart-v2"><style>#mermaid-1797437499225{font-family:"trebuchet ms",verdana,arial,sans-serif;font-size:16px;fill:#333;}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#mermaid-1797437499225 .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#mermaid-1797437499225 .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#mermaid-1797437499225 .error-icon{fill:#552222;}#mermaid-1797437499225 .error-text{fill:#552222;stroke:#552222;}#mermaid-1797437499225 .edge-thickness-normal{stroke-width:1px;}#mermaid-1797437499225 .edge-thickness-thick{stroke-width:3.5px;}#mermaid-1797437499225 .edge-pattern-solid{stroke-dasharray:0;}#mermaid-1797437499225 .edge-thickness-invisible{stroke-width:0;fill:none;}#mermaid-1797437499225 .edge-pattern-dashed{stroke-dasharray:3;}#mermaid-1797437499225 .edge-pattern-dotted{stroke-dasharray:2;}#mermaid-1797437499225 .marker{fill:#333333;stroke:#333333;}#mermaid-1797437499225 .marker.cross{stroke:#333333;}#mermaid-1797437499225 svg{font-family:"trebuchet ms",verdana,arial,sans-serif;font-size:16px;}#mermaid-1797437499225 p{margin:0;}#mermaid-1797437499225 .label{font-family:"trebuchet ms",verdana,arial,sans-serif;color:#333;}#mermaid-1797437499225 .cluster-label text{fill:#333;}#mermaid-1797437499225 .cluster-label span{color:#333;}#mermaid-1797437499225 .cluster-label span p{background-color:transparent;}#mermaid-1797437499225 .label text,#mermaid-1797437499225 span{fill:#333;color:#333;}#mermaid-1797437499225 .node rect,#mermaid-1797437499225 .node circle,#mermaid-1797437499225 .node ellipse,#mermaid-1797437499225 .node polygon,#mermaid-1797437499225 .node path{fill:#ECECFF;stroke:#9370DB;stroke-width:1px;}#mermaid-1797437499225 .rough-node .label text,#mermaid-1797437499225 .node .label text,#mermaid-1797437499225 .image-shape .label,#mermaid-1797437499225 .icon-shape .label{text-anchor:middle;}#mermaid-1797437499225 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#mermaid-1797437499225 .rough-node .label,#mermaid-1797437499225 .node .label,#mermaid-1797437499225 .image-shape .label,#mermaid-1797437499225 .icon-shape .label{text-align:center;}#mermaid-1797437499225 .node.clickable{cursor:pointer;}#mermaid-1797437499225 .root .anchor path{fill:#333333!important;stroke-width:0;stroke:#333333;}#mermaid-1797437499225 .arrowheadPath{fill:#333333;}#mermaid-1797437499225 .edgePaths .path{stroke:#333333;stroke-width:1px;}#mermaid-1797437499225 .flowchart-link{stroke:#333333;fill:none;}#mermaid-1797437499225 .edgeLabel{background-color:rgba(232,232,232, 0.8);text-align:center;}#mermaid-1797437499225 .edgeLabel p{background-color:rgba(232,232,232, 0.8);}#mermaid-1797437499225 .edgeLabel rect{opacity:0.5;background-color:rgba(232,232,232, 0.8);fill:rgba(232,232,232, 0.8);}#mermaid-1797437499225 .labelBkg{background-color:rgba(232, 232, 232, 0.5);}#mermaid-1797437499225 .cluster rect{fill:#ffffde;stroke:#aaaa33;stroke-width:1px;}#mermaid-1797437499225 .cluster text{fill:#333;}#mermaid-1797437499225 .cluster span{color:#333;}#mermaid-1797437499225 .node .collapsed-indicator{fill:#aaaa33;stroke:none;opacity:0.6;}#mermaid-1797437499225 .node .collapsed-separator{stroke:#aaaa33;stroke-width:0.75px;}#mermaid-1797437499225 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:"trebuchet ms",verdana,arial,sans-serif;font-size:12px;background:hsl(80, 100%, 96.2745098039%);border:1px solid #aaaa33;border-radius:2px;pointer-events:none;z-index:100;}#mermaid-1797437499225 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#333;}#mermaid-1797437499225 rect.text{fill:none;stroke-width:0;}#mermaid-1797437499225 .icon-shape,#mermaid-1797437499225 .image-shape{background-color:rgba(232,232,232, 0.8);text-align:center;}#mermaid-1797437499225 .icon-shape p,#mermaid-1797437499225 .image-shape p{background-color:rgba(232,232,232, 0.8);padding:2px;}#mermaid-1797437499225 .icon-shape .label rect,#mermaid-1797437499225 .image-shape .label rect{opacity:0.5;background-color:rgba(232,232,232, 0.8);fill:rgba(232,232,232, 0.8);}#mermaid-1797437499225 .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#mermaid-1797437499225 .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#mermaid-1797437499225 .node .neo-node{stroke:#9370DB;}#mermaid-1797437499225 [data-look="neo"].node rect,#mermaid-1797437499225 [data-look="neo"].cluster rect,#mermaid-1797437499225 [data-look="neo"].node polygon{stroke:#9370DB;filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}#mermaid-1797437499225 [data-look="neo"].swimlane.cluster rect{filter:none;}#mermaid-1797437499225 [data-look="neo"].node path{stroke:#9370DB;stroke-width:1px;}#mermaid-1797437499225 [data-look="neo"].node .outer-path{filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}#mermaid-1797437499225 [data-look="neo"].node .neo-line path{stroke:#9370DB;filter:none;}#mermaid-1797437499225 [data-look="neo"].node circle{stroke:#9370DB;filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}#mermaid-1797437499225 [data-look="neo"].node circle .state-start{fill:#000000;}#mermaid-1797437499225 [data-look="neo"].icon-shape .icon{fill:#9370DB;filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}#mermaid-1797437499225 [data-look="neo"].icon-shape .icon-neo path{stroke:#9370DB;filter:drop-shadow(1px 2px 2px rgba(185, 185, 185, 1));}#mermaid-1797437499225 :root{--mermaid-font-family:"trebuchet ms",verdana,arial,sans-serif;}</style><g><marker id="mermaid-1797437499225_flowchart-v2-pointEnd" class="marker flowchart-v2" viewBox="0 0 10 10" refX="5" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M 0 0 L 10 5 L 0 10 z" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-pointStart" class="marker flowchart-v2" viewBox="0 0 10 10" refX="4.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" orient="auto"><path d="M 0 5 L 10 10 L 10 0 z" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-pointEnd-margin" class="marker flowchart-v2" viewBox="0 0 11.5 14" refX="11.5" refY="7" markerUnits="userSpaceOnUse" markerWidth="10.5" markerHeight="14" orient="auto"><path d="M 0 0 L 11.5 7 L 0 14 z" class="arrowMarkerPath" style="stroke-width: 0; stroke-dasharray: 1, 0;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-pointStart-margin" class="marker flowchart-v2" viewBox="0 0 11.5 14" refX="1" refY="7" markerUnits="userSpaceOnUse" markerWidth="11.5" markerHeight="14" orient="auto"><polygon points="0,7 11.5,14 11.5,0" class="arrowMarkerPath" style="stroke-width: 0; stroke-dasharray: 1, 0;"></polygon></marker><marker id="mermaid-1797437499225_flowchart-v2-circleEnd" class="marker flowchart-v2" viewBox="0 0 10 10" refX="11" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><circle cx="5" cy="5" r="5" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"></circle></marker><marker id="mermaid-1797437499225_flowchart-v2-circleStart" class="marker flowchart-v2" viewBox="0 0 10 10" refX="-1" refY="5" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><circle cx="5" cy="5" r="5" class="arrowMarkerPath" style="stroke-width: 1; stroke-dasharray: 1, 0;"></circle></marker><marker id="mermaid-1797437499225_flowchart-v2-circleEnd-margin" class="marker flowchart-v2" viewBox="0 0 10 10" refY="5" refX="12.25" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><circle cx="5" cy="5" r="5" class="arrowMarkerPath" style="stroke-width: 0; stroke-dasharray: 1, 0;"></circle></marker><marker id="mermaid-1797437499225_flowchart-v2-circleStart-margin" class="marker flowchart-v2" viewBox="0 0 10 10" refX="-2" refY="5" markerUnits="userSpaceOnUse" markerWidth="14" markerHeight="14" orient="auto"><circle cx="5" cy="5" r="5" class="arrowMarkerPath" style="stroke-width: 0; stroke-dasharray: 1, 0;"></circle></marker><marker id="mermaid-1797437499225_flowchart-v2-crossEnd" class="marker cross flowchart-v2" viewBox="0 0 11 11" refX="12" refY="5.2" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M 1,1 l 9,9 M 10,1 l -9,9" class="arrowMarkerPath" style="stroke-width: 2; stroke-dasharray: 1, 0;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-crossStart" class="marker cross flowchart-v2" viewBox="0 0 11 11" refX="-1" refY="5.2" markerUnits="userSpaceOnUse" markerWidth="11" markerHeight="11" orient="auto"><path d="M 1,1 l 9,9 M 10,1 l -9,9" class="arrowMarkerPath" style="stroke-width: 2; stroke-dasharray: 1, 0;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-crossEnd-margin" class="marker cross flowchart-v2" viewBox="0 0 15 15" refX="17.7" refY="7.5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M 1,1 L 14,14 M 1,14 L 14,1" class="arrowMarkerPath" style="stroke-width: 2.5;"></path></marker><marker id="mermaid-1797437499225_flowchart-v2-crossStart-margin" class="marker cross flowchart-v2" viewBox="0 0 15 15" refX="-3.5" refY="7.5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M 1,1 L 14,14 M 1,14 L 14,1" class="arrowMarkerPath" style="stroke-width: 2.5; stroke-dasharray: 1, 0;"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path d="M402.016,86L402.016,90.167C402.016,94.333,402.016,102.667,402.016,110.333C402.016,118,402.016,125,402.016,128.5L402.016,132" id="mermaid-1797437499225-L_MF_PO_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_MF_PO_0" data-points="W3sieCI6NDAyLjAxNTYyMDA0MTYzODYsInkiOjg2fSx7IngiOjQwMi4wMTU2MjAwNDE2Mzg2LCJ5IjoxMTF9LHsieCI6NDAyLjAxNTYyMDA0MTYzODYsInkiOjEzNn1d" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M340.645,190L326.628,196.167C312.611,202.333,284.577,214.667,270.561,226.333C256.544,238,256.544,249,256.544,254.5L256.544,260" id="mermaid-1797437499225-L_PO_PD_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_PO_PD_0" data-points="W3sieCI6MzQwLjY0NDY3Mjc3NTY5OTMsInkiOjE5MH0seyJ4IjoyNTYuNTQzNzQ1MDQwODkzNTUsInkiOjIyN30seyJ4IjoyNTYuNTQzNzQ1MDQwODkzNTUsInkiOjI2NH1d" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M256.544,318L256.544,326.167C256.544,334.333,256.544,350.667,256.544,366.333C256.544,382,256.544,397,256.544,404.5L256.544,412" id="mermaid-1797437499225-L_PD_RI_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_PD_RI_0" data-points="W3sieCI6MjU2LjU0Mzc0NTA0MDg5MzU1LCJ5IjozMTh9LHsieCI6MjU2LjU0Mzc0NTA0MDg5MzU1LCJ5IjozNjd9LHsieCI6MjU2LjU0Mzc0NTA0MDg5MzU1LCJ5Ijo0MTZ9XQ==" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M172.099,470L152.812,476.167C133.525,482.333,94.952,494.667,78.25,508.369C61.549,522.072,66.719,537.144,69.304,544.68L71.89,552.216" id="mermaid-1797437499225-L_RI_SET_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_RI_SET_0" data-points="W3sieCI6MTcyLjA5ODg3Mjk1OTYxMzgsInkiOjQ3MH0seyJ4Ijo1Ni4zNzgxMjIzMjk3MTE5MTQsInkiOjUwN30seyJ4Ijo3My4xODc2MjA0MzkwMjc0OCwieSI6NTU2fV0=" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M91.712,556L94.514,547.833C97.316,539.667,102.919,523.333,119.371,509.265C135.823,495.196,163.124,483.392,176.775,477.49L190.426,471.587" id="mermaid-1797437499225-L_SET_RI_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_SET_RI_0" data-points="W3sieCI6OTEuNzEyMzczNDU3NDU2ODksInkiOjU1Nn0seyJ4IjoxMDguNTIxODcxNTY2NzcyNDYsInkiOjUwN30seyJ4IjoxOTQuMDk3MDE3MTY4OTk4NzIsInkiOjQ3MH1d" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M307.991,470L319.742,476.167C331.492,482.333,354.993,494.667,366.743,506.333C378.494,518,378.494,529,378.494,534.5L378.494,540" id="mermaid-1797437499225-L_RI_CS_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_RI_CS_0" data-points="W3sieCI6MzA3Ljk5MTQwMDgwODA5NTkzLCJ5Ijo0NzB9LHsieCI6Mzc4LjQ5Mzc0Mzg5NjQ4NDQsInkiOjUwN30seyJ4IjozNzguNDkzNzQzODk2NDg0NCwieSI6NTQ0fV0=" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M352.8,456.486L412.889,464.905C472.977,473.324,593.154,490.162,653.243,504.081C713.331,518,713.331,529,713.331,534.5L713.331,540" id="mermaid-1797437499225-L_RI_WE_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_RI_WE_0" data-points="W3sieCI6MzUyLjc5OTk5MzUxNTAxNDY1LCJ5Ijo0NTYuNDg2MzU4MzExNDY2NzR9LHsieCI6NzEzLjMzMTI0NTQyMjM2MzMsInkiOjUwN30seyJ4Ijo3MTMuMzMxMjQ1NDIyMzYzMywieSI6NTQ0fV0=" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path><path d="M375.7,190L371.752,194.05C367.805,198.1,359.91,206.2,372.63,210.25C385.349,214.3,418.682,214.3,431.867,210.727C445.052,207.155,438.087,200.01,434.605,196.437L431.123,192.864" id="mermaid-1797437499225-L_PO_PO_0" class="edge-thickness-normal edge-pattern-solid edge-thickness-normal edge-pattern-solid flowchart-link" style=";" data-edge="true" data-et="edge" data-id="L_PO_PO_0" data-points="W3sieCI6Mzc1LjY5OTgzMDU2Nzk1NDQsInkiOjE5MH0seyJ4IjozNTIuMDE1NjIwMDQxNjM4NiwieSI6MjE0LjN9LHsieCI6NDUyLjAxNTYyMDA0MTYzODYsInkiOjIxNC4zfSx7IngiOjQyOC4zMzE0MDk1MTUzMjI4MywieSI6MTkwfV0=" data-look="classic" marker-end="url(#mermaid-1797437499225_flowchart-v2-pointEnd)"></path></g><g class="edgeLabels"><g class="edgeLabel"><g class="label" data-id="L_MF_PO_0" transform="translate(0, 0)"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel" transform="translate(402.0156200416386, 242.3)"><g class="label" data-id="L_PO_PO_0" transform="translate(-89.0062484741211, -24)"><foreignObject width="178.0124969482422" height="48"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"><p>prototype, external data<br>or child occurrences</p></span></div></foreignObject></g></g><g class="edgeLabel" transform="translate(256.54374504089355, 227)"><g class="label" data-id="L_PO_PD_0" transform="translate(-14.943750381469727, -12)"><foreignObject width="29.887500762939453" height="24"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"><p>part</p></span></div></foreignObject></g></g><g class="edgeLabel"><g class="label" data-id="L_PD_RI_0" transform="translate(0, 0)"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel" transform="translate(89.56735, 496.38824)"><g class="label" data-id="L_RI_SET_0" transform="translate(-32.14374923706055, -12)"><foreignObject width="64.2874984741211" height="24"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"><p>A3DRiSet</p></span></div></foreignObject></g></g><g class="edgeLabel"><g class="label" data-id="L_SET_RI_0" transform="translate(0, 0)"><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"></span></div></foreignObject></g></g><g class="edgeLabel" transform="translate(378.4937438964844, 507)"><g class="label" data-id="L_RI_CS_0" transform="translate(-62.76250076293945, -12)"><foreignObject width="125.5250015258789" height="24"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"><p>B-rep or PolyBrep</p></span></div></foreignObject></g></g><g class="edgeLabel" transform="translate(713.3312454223633, 507)"><g class="label" data-id="L_RI_WE_0" transform="translate(-52.07500076293945, -12)"><foreignObject width="104.1500015258789" height="24"><div xmlns="http://www.w3.org/1999/xhtml" class="labelBkg" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="edgeLabel"><p>every instance</p></span></div></foreignObject></g></g></g><g class="nodes"><g class="node default" id="mermaid-1797437499225-flowchart-MF-0" data-look="classic" transform="translate(402.0156200416386, 47)"><rect class="basic label-container" style="" x="-119.5062484741211" y="-39" width="239.0124969482422" height="78"></rect><g class="label" style="" transform="translate(-89.5062484741211, -24)"><rect></rect><foreignObject width="179.0124969482422" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel"><p>A3DModelCreatePGWorld<br>(A3DAsmModelFile)</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-PO-1" data-look="classic" transform="translate(402.0156200416386, 163)"><rect class="basic label-container" style="" x="-135.5562515258789" y="-27" width="271.1125030517578" height="54"></rect><g class="label" style="" transform="translate(-105.5562515258789, -12)"><rect></rect><foreignObject width="211.1125030517578" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table; white-space: break-spaces; line-height: 1.5; max-width: 200px; text-align: center; width: 200px;"><span class="nodeLabel"><p>traverse_product_occurrence</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-PD-5" data-look="classic" transform="translate(256.54374504089355, 291)"><rect class="basic label-container" style="" x="-94.5875015258789" y="-27" width="189.1750030517578" height="54"></rect><g class="label" style="" transform="translate(-64.5875015258789, -12)"><rect></rect><foreignObject width="129.1750030517578" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel"><p>traverse_part_def</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-RI-7" data-look="classic" transform="translate(256.54374504089355, 443)"><rect class="basic label-container" style="" x="-96.2562484741211" y="-27" width="192.5124969482422" height="54"></rect><g class="label" style="" transform="translate(-66.2562484741211, -12)"><rect></rect><foreignObject width="132.5124969482422" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel"><p>traverse_rep_item</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-SET-9" data-look="classic" transform="translate(82.44999694824219, 583)"><rect class="basic label-container" style="" x="-74.45000076293945" y="-27" width="148.9000015258789" height="54"></rect><g class="label" style="" transform="translate(-44.45000076293945, -12)"><rect></rect><foreignObject width="88.9000015258789" height="24"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel"><p>traverse_set</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-CS-12" data-look="classic" transform="translate(378.4937438964844, 583)"><rect class="basic label-container" style="" x="-171.59375" y="-39" width="343.1875" height="78"></rect><g class="label" style="" transform="translate(-141.59375, -24)"><rect></rect><foreignObject width="283.1875" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table; white-space: break-spaces; line-height: 1.5; max-width: 200px; text-align: center; width: 200px;"><span class="nodeLabel"><p>A3DRiRepresentationItemCreatePTSolid<br>(first instance only)</p></span></div></foreignObject></g></g><g class="node default" id="mermaid-1797437499225-flowchart-WE-14" data-look="classic" transform="translate(713.3312454223633, 583)"><rect class="basic label-container" style="" x="-113.2437515258789" y="-39" width="226.4875030517578" height="78"></rect><g class="label" style="" transform="translate(-83.2437515258789, -24)"><rect></rect><foreignObject width="166.4875030517578" height="48"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 200px; text-align: center;"><span class="nodeLabel"><p>PFWorldAddEntity<br>transform, colour, path</p></span></div></foreignObject></g></g><g class="label edgeLabel" id="PO---PO---1" transform="translate(402.0156200416386, 291)"><rect width="0.1" height="0.1"></rect><g class="label" style="" transform="translate(0, 0)"><rect></rect><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 10px; text-align: center;"><span class="nodeLabel"></span></div></foreignObject></g></g><g class="label edgeLabel" id="PO---PO---2" transform="translate(456.51874427869916, 443)"><rect width="0.1" height="0.1"></rect><g class="label" style="" transform="translate(0, 0)"><rect></rect><foreignObject width="0" height="0"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: 10px; text-align: center;"><span class="nodeLabel"></span></div></foreignObject></g></g></g></g></g><defs><filter id="mermaid-1797437499225-drop-shadow" height="130%" width="130%"><feDropShadow dx="4" dy="4" stdDeviation="0" flood-opacity="0.06" flood-color="#000000"></feDropShadow></filter></defs><defs><filter id="mermaid-1797437499225-drop-shadow-small" height="150%" width="150%"><feDropShadow dx="2" dy="2" stdDeviation="0" flood-opacity="0.06" flood-color="#000000"></feDropShadow></filter></defs></svg></div>
+<ol>
+<li><code>A3DModelCreatePGWorld</code> clears <code>pgOpts</code> with <code>A3DDestroyBridgeData</code> (so it can be reused), then walks each top-level product occurrence.</li>
+<li><code>traverse_product_occurrence</code>:<ul>
+<li>Pushes cascaded attributes, so colours are inherited down the tree (<code>A3DMiscCascadedAttributes</code>).</li>
+<li>Multiplies its location into the running transform (<code>get_transform</code> handles Cartesian and general transformations).</li>
+<li>Adds itself to the path unless it is a prototype.</li>
+<li>Then follows <strong>one</strong> of: its prototype, its external data, or its child occurrences. It also follows its part definition if it has one.</li>
+</ul>
+</li>
+<li><code>traverse_part_def</code> adds the part to the path and visits its representation items.</li>
+<li><code>traverse_rep_item</code>:<ul>
+<li>Sets recurse into <code>traverse_set</code>.</li>
+<li>For a B-rep or PolyBrep, the item's coordinate system is multiplied into the transform.</li>
+<li>The first time an item is met, <code>A3DRiRepresentationItemCreatePTSolid</code> creates its solid, which is stored in <code>m_parts</code> even if it failed (NULL), so later instances do not retry.</li>
+<li>For every instance with a solid, it adds a world entity with the transform, records its colour and path, and with Polygonica rendering sets a render style.</li>
+</ul>
+</li>
+<li>At the end, <code>set_pg_surface_colours</code> applies per-face colours.</li>
+</ol>
+<h3>4.3 Creating a solid: <code>A3DRiRepresentationItemCreatePTSolid</code></h3>
+<p>For one B-rep or PolyBrep representation item:</p>
+<ol>
+<li><strong>B-rep only:</strong> collect the CAD faces with <code>get_brep_faces</code> (connex, then shell, then face order, which is the order of the tessellation faces) and read the B-rep's native scale (<code>get_brep_scale</code>).</li>
+<li>Read the tessellation (<code>A3DTess3DData</code>, <code>A3DTessBaseData</code>). If there is none, log, and return <code>A3D_PG_ERROR</code> with a NULL solid.</li>
+<li><strong>B-rep only:</strong> link CAD faces to tessellation faces <strong>only if the counts are equal</strong>. If the B-rep has no topology (for example loaded with <code>kA3DReadTessOnly</code>) or the counts differ, its faces are still created and recorded as B-rep faces, but with no CAD face, so they are never linked to the wrong one.</li>
+<li>For each tessellation face:<ul>
+<li>Take a face key from the counter (see 4.4) and record an <code>A3DPGFaceInfo</code> in <code>m_faces</code> (and in the deprecated maps when linked).</li>
+<li>Convert its triangles, fans and strips to triangles with <code>indices_per_face_as_triangles</code>. A face that cannot be read is logged and left out; anything partly read is discarded.</li>
+<li>Tag every triangle of the face with the face key.</li>
+<li>Record a colour (<code>m_surface_colours</code>), or a texture (<code>m_surface_textures</code>, <code>m_texture_palette</code>) and texture coordinates (see 4.6).</li>
+</ul>
+</li>
+<li>If no triangles were read, log, and return <code>A3D_PG_ERROR</code> with a NULL solid.</li>
+<li>Create the solid with <code>PFSolidCreateFromMesh</code>, passing vertex normals, the face key of each triangle (<code>app_surfaces</code>) and any texture coordinates.</li>
+<li>Group the solid's triangles by face key into <code>m_surface_groups</code>.</li>
+</ol>
+<h3>4.4 Face keys (<code>PTAppSurface</code>)</h3>
+<p>Every Exchange tessellation face, B-rep or PolyBrep, gets a unique face key. Polygonica stores it on each of the face's triangles (<code>PV_FACE_PROP_APP_SURFACE</code>).</p>
+<ul>
+<li>Keys come from one counter, <code>m_iTopoFaceCount</code>. The faces of each representation item are numbered <code>m_iTopoFaceCount + 1</code> to <code>m_iTopoFaceCount + n</code>, and the counter then moves on by <code>n</code>, including faces that could not be read, so keys are never reused.</li>
+<li><strong>Keys start at 1</strong>, because a NULL <code>PTAppSurface</code> means "no app surface" to Polygonica.</li>
+<li><strong>Treat keys as opaque.</strong> Look faces up with <code>A3DPGGetFaceInfo</code> rather than doing arithmetic on keys. The face's real index is <code>A3DPGFaceInfo::m_uiTessFaceIndex</code>.</li>
+<li>Face keys are a property of each triangle, so lookups work on any triangle that still carries one, including triangles created by a Polygonica operation that keeps face keys (for remeshing, see <code>PV_BOUNDARY_FACE_APP_SURFACE</code> in Polygonica's <code>surface_remesh</code> example). Check that the operations you use keep them. <code>m_surface_groups</code> does not follow such operations: it holds the original triangles.</li>
+<li>Keys are plain numbers, so they keep their meaning if a solid is saved with Polygonica (<code>PV_SOLID_WRITE_APP_SURFACES</code>). The bridge's records (<code>m_faces</code>) are not saved with it.</li>
+</ul>
+<h3>4.5 Transforms and units</h3>
+<ul>
+<li>A solid is in its representation item's own coordinates. Each world entity carries the full transform from the model root: occurrence locations, then the item's coordinate system.</li>
+<li><strong>The model unit is not applied.</strong> The bridge does not read <code>A3DAsmModelFileData::m_dUnit</code>, so Polygonica sees the model's coordinates in the model's own units.</li>
+<li><code>m_dScale</code> (and <code>m_scale</code>) is the B-rep's native modelling scale (from its topology context), not the model unit. It is only used to convert points when querying CAD surfaces.</li>
+</ul>
+<h3>4.6 Colours and textures</h3>
+<ul>
+<li><strong>Instance colour:</strong> the cascaded style of each instance goes into <code>m_entity_colours</code>, defaulting to grey (0.76, 0.77, 0.79). With <code>PGRENDER_HDR</code> defined (that is, <code>pg/pgrender.h</code> is included before the bridge), it is also set as the world entity's render style. Materials use their diffuse colour.</li>
+<li><strong>Face colour:</strong> a face with its own non-texture style gets a colour in <code>m_surface_colours</code>, applied to its triangles at the end of <code>A3DModelCreatePGWorld</code>.</li>
+<li><strong>Textures:</strong> for faces with one set of texture coordinates, the bridge transforms them by the texture's transformation, flips V for Polygonica, and passes them to <code>PFSolidCreateFromMesh</code>. The picture goes into <code>m_texture_palette</code>. <strong><code>PTTexture</code>s are not created automatically:</strong> call <code>set_pg_textures</code> yourself. It is only compiled with <code>PGRENDER_HDR</code>, and only handles RGB and RGBA bitmaps unless <code>TEXTURE_FORMAT_SUPPORT</code> is defined, which needs a PNG/JPEG decoder header (<code>pg_texture_util.h</code>) that is not part of this repository.</li>
+</ul>
+<h2>5. Querying</h2>
+<h3>5.1 Which Exchange face did a Polygonica face come from?</h3>
+<pre><code class="language-cpp">A3DPGFaceInfo info;
+if (A3DPGGetFaceInfoFromPTFace(pgOpts, pickedFace, &amp;info) == A3D_SUCCESS)
+{
+   if (info.m_eKind == A3DPGFaceKind::BrepFace &amp;&amp; info.m_pTopoFace)
+      ;  // a B-rep face linked to its CAD face
+   else if (info.m_eKind == A3DPGFaceKind::PolyBrepFace)
+      ;  // a mesh face: info.m_pRepItem, info.m_uiTessFaceIndex
+}
+</code></pre>
+<p>Both functions return <code>A3D_ERROR</code> for faces the bridge did not create (for example new faces Polygonica created with no face key). <code>OnSelection</code> in the sample is a complete example.</p>
+<h3>5.2 CAD surface query</h3>
+<p><code>PGAppSurfaceQuery(app_surface, pgOpts, point, closest_point, normal)</code> returns the closest point and the normal on the CAD surface of a linked B-rep face. It calls <code>A3DTopoFaceQuery</code>, which:</p>
+<ul>
+<li>converts the point by the face's <code>m_dScale</code>, projects it onto the surface (<code>A3DSurfProjectPoint</code>), takes the nearest solution, and evaluates the point and normal;</li>
+<li>reverses the normal when the face is reversed in its shell.</li>
+</ul>
+<p>It returns <code>PV_SURF_QUERY_STATUS_NO_POINT | PV_SURF_QUERY_STATUS_NO_NORMAL</code> for PolyBrep faces, unlinked B-rep faces and unknown keys.</p>
+<p>Points are in the solid's own coordinates, which is what Polygonica passes to surface queries. The projection is onto the whole underlying surface, not limited to the face's boundary.</p>
+<p><code>PGAppSurfaceQuery</code> takes an extra <code>A3DPolygonicaOptions&amp;</code>, so it does not match Polygonica's surface query callback (<code>PTFuncAppSurfaceQuery</code>), and the bridge does not register it. To let Polygonica project onto CAD surfaces (for example when remeshing), register a small wrapper with <code>PV_GLOBAL_PROP_SURFACE_QUERY</code> that calls it with your <code>pgOpts</code>.</p>
+<h2>6. Writing (Polygonica to Exchange)</h2>
+<h3>6.1 Entry points</h3>
+<ul>
+<li><strong><code>PGWorldCreateA3DModel(env, world, bridge_data, &amp;modelFile)</code></strong> builds a new model from a world. It creates one prototype occurrence per distinct solid and one instance occurrence per world entity, all under one root occurrence. Pass the <code>A3DPolygonicaOptions</code> from import as <code>bridge_data</code> to take instance colours from <code>m_entity_colours</code>, or NULL (or use the overload without it) to take them from render styles (with <code>PGRENDER_HDR</code>).</li>
+<li><strong><code>PGSolidCreateA3DModel(solid, &amp;modelFile)</code></strong> builds a model holding one solid.</li>
+<li><strong><code>A3DModelUpdateFromPGWorld(modelFile, pgOpts)</code></strong> walks the original model and, for each B-rep or PolyBrep that has a solid in <code>m_parts</code>, replaces it with a new PolyBrep made from the solid's current mesh. The new item keeps the original's name, attributes and graphics. Everything else in the model is untouched.</li>
+</ul>
+<h3>6.2 From a solid to a tessellation: <code>create_tessellation</code></h3>
+<ol>
+<li><code>get_solid_mesh_data</code> gets the solid's triangles with <code>PFSolidGetMesh</code>, with vertex normals, face keys and face colours. The callbacks (<code>pg_mesh_begin_callback</code>, <code>pg_add_polygon_callback</code>, <code>pg_mesh_end_callback</code>) sort the triangles by face key.</li>
+<li>The vertices go into <code>A3DTessBaseData</code>. Each triangle corner gets its own normal in <code>A3DTess3DData</code>.</li>
+<li>Each face key becomes one <code>A3DTessFaceData</code> of plain triangles. If any triangle of the face has a colour, a style with that colour is added to the face.</li>
+<li><code>A3DTess3DCreate</code> and <code>A3DTessBaseSet</code> create the tessellation, which <code>create_poly_brep_model</code> puts in a closed <code>A3DRiPolyBrepModel</code>.</li>
+</ol>
+<p>So a face that was one Exchange face on import comes back as one Exchange face, however Polygonica has retriangulated it, as long as its triangles kept their face key.</p>
+<h3>6.3 Instance colours</h3>
+<p>An instance occurrence gets the world entity's colour, unless the first face of its part already has a colour, in which case the face colours are kept and no instance colour is set.</p>
+<h2>7. Lifetimes and cleanup</h2>
+<ul>
+<li><strong>Keep the Exchange model loaded</strong> while you use <code>m_faces</code> pointers, <code>m_paths</code>, <code>m_breps</code>, the surface query, or <code>A3DModelUpdateFromPGWorld</code>.</li>
+<li><strong><code>A3DDestroyBridgeData</code></strong> frees the bridge's own data: paths, colours, face records, surface groups, the texture palette's contents, and resets the counters. It does <strong>not</strong> destroy solids or world entities.</li>
+<li><strong><code>A3DDestroyBridgeSolids</code></strong> and <strong><code>A3DDestroyBridgeWorldEntities</code></strong> destroy the solids in <code>m_parts</code> and remove the world entities in <code>m_entities</code>, if you need to before destroying the world.</li>
+<li>The finer functions (<code>A3DDestroyBridgePartsData</code>, <code>...EntitiesData</code>, <code>...SurfacesData</code>, <code>...TexturesData</code>, <code>...BrepsData</code>) each clear one area.</li>
+<li><code>A3DModelCreatePGWorld</code> calls <code>A3DDestroyBridgeData</code> first, so destroy the previous model's solids and world entities yourself before reusing an <code>A3DPolygonicaOptions</code>.</li>
+</ul>
+<h2>8. Compile-time switches</h2>
+<table>
+<thead>
+<tr>
+<th>Define</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>PGRENDER_HDR</code> (defined by <code>pg/pgrender.h</code>)</td>
+<td>Sets render styles on world entities from their colours, reads them back when writing, and compiles <code>create_pg_texture</code> and <code>set_pg_textures</code></td>
+</tr>
+<tr>
+<td><code>TEXTURE_FORMAT_SUPPORT</code></td>
+<td>Lets <code>create_pg_texture</code> decode PNG and JPEG pictures. Needs <code>pg_texture_util.h</code>, which is not in this repository</td>
+</tr>
+</tbody></table>
+<h2>9. Limitations and known issues</h2>
+<p>These come from reading the code. Some are planned work.</p>
+<p><strong>Reading</strong></p>
+<ul>
+<li>The model unit is not applied (see 4.5).</li>
+<li>Hidden occurrences are not skipped: the bridge does not check <code>m_bShow</code>.</li>
+<li>An occurrence with a prototype or external data is followed through that alone; any child occurrences of its own are not visited.</li>
+<li>Only one set of texture coordinates per face is handled, and texture coordinate indices are not bounds-checked. On a representation item mixing textured and untextured faces, the texture coordinates may not line up with the triangles.</li>
+<li>The return code of a traversal reflects the last child visited, not the first failure.</li>
+</ul>
+<p><strong>Writing</strong></p>
+<ul>
+<li>Output is always PolyBrep: exact CAD geometry is lost, including in <code>A3DModelUpdateFromPGWorld</code>, which replaces B-reps with PolyBreps.</li>
+<li><code>A3DModelUpdateFromPGWorld</code> only replaces geometry. World entity transforms and colours changed in Polygonica are not written back, and the replaced representation items are not freed. Afterwards <code>m_parts</code> and <code>m_faces</code> still refer to the old items.</li>
+<li>Textures, names and edges are not written. The model unit is written as 1.0.</li>
+</ul>
+<p><strong>Memory</strong></p>
+<ul>
+<li><code>create_tessellation</code> does not free the face array (<code>m_psFaceTessData</code>) or the style index arrays it allocates.</li>
+<li><code>A3DDestroyBridgeTexturesData</code> frees each picture's contents but not the <code>A3DGraphPictureData</code> structs allocated in <code>get_texture_data</code>.</li>
+</ul>
+<h2>10. Where to make changes</h2>
+<table>
+<thead>
+<tr>
+<th>To change</th>
+<th>Look at</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>Which entities are visited</td>
+<td><code>traverse_product_occurrence</code>, <code>traverse_part_def</code>, <code>traverse_rep_item</code>, <code>traverse_set</code></td>
+</tr>
+<tr>
+<td>How a solid is built from a tessellation</td>
+<td><code>A3DRiRepresentationItemCreatePTSolid</code>, <code>indices_per_face_as_triangles</code></td>
+</tr>
+<tr>
+<td>Face records and face keys</td>
+<td><code>A3DRiRepresentationItemCreatePTSolid</code> (4.3, 4.4), <code>A3DPGGetFaceInfo</code></td>
+</tr>
+<tr>
+<td>Colours</td>
+<td><code>get_color_from_graphic_data</code>, <code>set_pg_surface_colours</code>, <code>set_render_style_from_colour</code></td>
+</tr>
+<tr>
+<td>Textures</td>
+<td><code>get_texture_by_index</code>, <code>get_texture_data</code>, <code>create_pg_texture</code>, <code>set_pg_textures</code></td>
+</tr>
+<tr>
+<td>Surface queries</td>
+<td><code>PGAppSurfaceQuery</code>, <code>A3DTopoFaceQuery</code></td>
+</tr>
+<tr>
+<td>Writing to Exchange</td>
+<td><code>create_tessellation</code>, <code>PGWorldCreateA3DModel</code>, <code>A3DModelUpdateFromPGWorld</code></td>
+</tr>
+<tr>
+<td>Cleanup</td>
+<td>The <code>A3DDestroyBridge...</code> functions</td>
+</tr>
+</tbody></table>
+
+</body></html>

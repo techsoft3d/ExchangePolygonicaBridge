@@ -127,12 +127,16 @@ struct A3DPolygonicaOptions
    // (B-rep or PolyBrep). Use A3DPGGetFaceInfo / A3DPGGetFaceInfoFromPTFace to query.
    std::map<PTAppSurface, A3DPGFaceInfo> m_faces;
 
-   // Deprecated - use m_faces. Kept for compatibility; only contains B-rep faces
-   // whose topology was matched to the tessellation.
+   // Deprecated: m_surface_faces and m_surface_face_orientations (the next two maps only).
+   // Use m_faces instead (A3DPGFaceInfo::m_pTopoFace and m_ucOrientation).
+   // Kept for compatibility. They only contain B-rep faces whose topology was matched
+   // to the tessellation: PolyBrep faces, and B-rep faces that could not be linked
+   // (e.g. imported with kA3DReadTessOnly), are not in them.
    // A map relating each PTAppSurface to a CAD face
    std::map<PTAppSurface, A3DTopoFace*> m_surface_faces;
    // A map relating each PTAppSurface to an orientation with respect to shell (of the CAD face)
    std::map<PTAppSurface, A3DUns8> m_surface_face_orientations;
+   // Not deprecated: the maps below are still current.
    // A map relating each PTAppSurface (CAD face) to a group of PTFaces (polygons)
    std::map<PTAppSurface, PTEntityGroup> m_surface_groups;
    // A map relating a PTAppSurface to a texture index
