@@ -97,6 +97,112 @@ static PTEntityGroup findRegionFromFaceAppData(PTFace face)
 	return region;
 }
 
+static const char* SurfaceTypeName(A3DEEntityType eType)
+{
+	switch (eType)
+	{
+	case kA3DTypeSurfPlane:       return "plane";
+	case kA3DTypeSurfCylinder:    return "cylinder";
+	case kA3DTypeSurfCone:        return "cone";
+	case kA3DTypeSurfSphere:      return "sphere";
+	case kA3DTypeSurfTorus:       return "torus";
+	case kA3DTypeSurfNurbs:       return "NURBS";
+	case kA3DTypeSurfRevolution:  return "surface of revolution";
+	case kA3DTypeSurfExtrusion:   return "extrusion";
+	case kA3DTypeSurfRuled:       return "ruled";
+	case kA3DTypeSurfOffset:      return "offset";
+	case kA3DTypeSurfPipe:        return "pipe";
+	case kA3DTypeSurfCylindrical: return "cylindrical";
+	case kA3DTypeSurfFromCurves:  return "from curves";
+	case kA3DTypeSurfTransform:   return "transformed";
+	case kA3DTypeSurfBlend01:     return "blend (type 1)";
+	case kA3DTypeSurfBlend02:     return "blend (type 2)";
+	case kA3DTypeSurfBlend03:     return "blend (type 3)";
+	case kA3DTypeSurfBlend04:     return "blend (type 4)";
+	default:                      return "unknown";
+	}
+}
+
+// Called when the user selects a face: recovers the Exchange face that the
+// Polygonica face was imported from and reports it on the console.
+//  - PolyBrep face: the number of triangles in the source face, and whether the
+//    whole representation item is a single mesh (one face)
+//  - B-rep face: the type of its CAD surface (when the B-rep topology was imported)
+static void OnSelection(PTFace face)
+{
+	A3DPGFaceInfo info;
+	if (A3DPGGetFaceInfoFromPTFace(pgOpts, face, &info) != A3D_SUCCESS)
+	{
+		printf("Selected face was not created by the bridge\n");
+		return;
+	}
+
+	// Read the representation item's tessellation to recover the source face
+	A3DRiRepresentationItemData sRiData;
+	A3D_INITIALIZE_DATA(A3DRiRepresentationItemData, sRiData);
+	A3DTess3DData sTessData;
+	A3D_INITIALIZE_DATA(A3DTess3DData, sTessData);
+	bool bHaveTess = (A3DRiRepresentationItemGet(info.m_pRepItem, &sRiData) == A3D_SUCCESS) &&
+	                 (sRiData.m_pTessBase != NULL) &&
+	                 (A3DTess3DGet(sRiData.m_pTessBase, &sTessData) == A3D_SUCCESS);
+	A3DUns32 uiFaceCount = bHaveTess ? sTessData.m_uiFaceTessSize : 0;
+
+	if (info.m_eKind == A3DPGFaceKind::PolyBrepFace)
+	{
+		// Count the source face's triangles, converting fans and strips
+		// exactly as the bridge did when creating the solid
+		unsigned uiTriangles = 0;
+		if (bHaveTess)
+		{
+			std::vector<unsigned> vertexIndices;
+			std::vector<PTInt32> normalIndices, textureIndices;
+			if (indices_per_face_as_triangles(sTessData, info.m_uiTessFaceIndex,
+			                                  vertexIndices, normalIndices, textureIndices, nullptr) == A3D_SUCCESS)
+			{
+				uiTriangles = (unsigned)(vertexIndices.size() / 3);
+			}
+		}
+
+		printf("Selected PolyBrep face %u of %u: %u triangles\n",
+		       info.m_uiTessFaceIndex + 1, uiFaceCount, uiTriangles);
+		if (uiFaceCount == 1)
+		{
+			printf("  Note: this representation item is a single mesh (one face for the whole mesh)\n");
+		}
+	}
+	else
+	{
+		printf("Selected B-rep face %u of %u: ",
+		       info.m_uiTessFaceIndex + 1, uiFaceCount);
+		if (info.m_pTopoFace != NULL)
+		{
+			A3DTopoFaceData sFaceData;
+			A3D_INITIALIZE_DATA(A3DTopoFaceData, sFaceData);
+			if (A3DTopoFaceGet(info.m_pTopoFace, &sFaceData) == A3D_SUCCESS)
+			{
+				A3DEEntityType eSurfType = kA3DTypeUnknown;
+				A3DEntityGetType(sFaceData.m_pSurface, &eSurfType);
+				printf("%s surface\n", SurfaceTypeName(eSurfType));
+				A3DTopoFaceGet(NULL, &sFaceData);
+			}
+			else
+			{
+				printf("the CAD face could not be read\n");
+			}
+		}
+		else
+		{
+			printf("no CAD surface (imported with --tess-only, or topology did not match the tessellation)\n");
+		}
+	}
+
+	if (bHaveTess)
+	{
+		A3DTess3DGet(NULL, &sTessData);
+	}
+	A3DRiRepresentationItemGet(NULL, &sRiData);
+}
+
 
 #ifdef _WIN32
 std::wstring getHOOPSExchangeLibraryPathW()
@@ -132,14 +238,57 @@ int main(A3DInt32 iArgc, char** ppcArgv)
     //
     // ### COMMAND LINE ARGUMENTS
     //
-    if (iArgc < 2)
+    // TranslateToPgSolids <input CAD file> [--geom-and-tess | --tess-only]
+    //   --geom-and-tess  Read exact geometry and tessellation (default). B-rep faces are
+    //                    linked to their CAD surfaces, so they can be queried.
+    //   --tess-only      Read tessellation only. Faster, but B-rep faces have no CAD surface.
+    A3DEReadGeomTessMode eReadMode = A3DEReadGeomTessMode::kA3DReadGeomAndTess;
+    bool bHaveInput = false;
+    bool bBadArgs = false;
+    for (A3DInt32 i = 1; i < iArgc; i++)
     {
-        MY_PRINTF2("Usage:\n %s <input CAD file>\n", ppcArgv[0]);
+        if (MY_STRCMP(ppcArgv[i], "--tess-only") == 0)
+        {
+            eReadMode = A3DEReadGeomTessMode::kA3DReadTessOnly;
+        }
+        else if (MY_STRCMP(ppcArgv[i], "--geom-and-tess") == 0)
+        {
+            eReadMode = A3DEReadGeomTessMode::kA3DReadGeomAndTess;
+        }
+        else if (ppcArgv[i][0] == '-' && ppcArgv[i][1] == '-')
+        {
+            MY_PRINTF2("Unknown option: %s\n", ppcArgv[i]);
+            bBadArgs = true;
+        }
+        else if (!bHaveInput)
+        {
+            MY_STRCPY(acSrcFileName, ppcArgv[i]);
+            bHaveInput = true;
+        }
+        else
+        {
+            MY_PRINTF2("Unexpected argument: %s\n", ppcArgv[i]);
+            bBadArgs = true;
+        }
+    }
+
+    if (!bHaveInput || bBadArgs)
+    {
+        MY_PRINTF2("Usage:\n %s <input CAD file> [--geom-and-tess | --tess-only]\n", ppcArgv[0]);
+        MY_PRINTF("  --geom-and-tess  Read exact geometry and tessellation (default)\n");
+        MY_PRINTF("  --tess-only      Read tessellation only (B-rep faces have no CAD surface)\n");
         return A3D_ERROR;
     }
-    
-    MY_STRCPY(acSrcFileName, ppcArgv[1]);
-    
+
+    if (eReadMode == A3DEReadGeomTessMode::kA3DReadTessOnly)
+    {
+        MY_PRINTF("Import mode: tessellation only\n");
+    }
+    else
+    {
+        MY_PRINTF("Import mode: geometry and tessellation\n");
+    }
+
 	//
 	// ### Initialize HOOPS Exchange
 	//
@@ -199,15 +348,11 @@ int main(A3DInt32 iArgc, char** ppcArgv)
     // ### PROCESS SAMPLE CODE
     //
 
-	A3DRWParamsLoadData load_params;
-	A3D_INITIALIZE_DATA(A3DRWParamsLoadData, load_params);
-	load_params.m_sGeneral.m_eReadGeomTessMode = kA3DReadTessOnly;
-
 	//
 	//  HOOPS Exchange CAD Import
 	//
 	A3DImport sImport(acSrcFileName);
-	sImport.m_sLoadData.m_sGeneral.m_eReadGeomTessMode = A3DEReadGeomTessMode::kA3DReadTessOnly;
+	sImport.m_sLoadData.m_sGeneral.m_eReadGeomTessMode = eReadMode;
 
 	const A3DStatus iRet = sHoopsExchangeLoader.Import(sImport);
 	CHECK_RET(iRet);
@@ -293,6 +438,9 @@ int main(A3DInt32 iArgc, char** ppcArgv)
 
 			if (face)
 			{
+				// Report the Exchange face the selected Polygonica face was imported from
+				OnSelection(face);
+
 				PTSolid solid = PFEntityGetEntityProperty(face, PV_FACE_PROP_SOLID);
 				PTEntityGroup selectedRegion = findRegionFromFaceAppData(face);
 				status = PFHighlightCreate(solid, selectedRegion, &highlight);
