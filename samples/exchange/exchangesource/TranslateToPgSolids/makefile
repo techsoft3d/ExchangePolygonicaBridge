@@ -12,17 +12,17 @@ ARCH=x64/linux/gcc
 PGLIB=pgogl
 
 # Optional HOOPS Exchange include path - set EXCHANGE_INCLUDE_PATH environment variable or override on command line
-EXCHANGE_INCLUDE_PATH  = /home/peter/HOOPS/Exchange/HOOPS_Exchange_2025.9.0/include
+EXCHANGE_INCLUDE_PATH ?= $(HEXCHANGE_INSTALL_DIR)/include
 EXCHANGE_INCLUDE_FLAGS = $(if $(wildcard $(EXCHANGE_INCLUDE_PATH)),-I$(EXCHANGE_INCLUDE_PATH))
 
 # Polygonica paths
-PG_INSTALL_PATH=/home/peter/polygonica
+PG_INSTALL_PATH ?= $(POLYGONICA_DIR)
 PG_LIB_PATH=$(PG_INSTALL_PATH)/lib/$(ARCH)/$(FLAV)
-PG_BIN_PATH=$(PG_INSTALL_PATH)/bin/$(ARCH)/$(FLAV)`
+PG_BIN_PATH=$(PG_INSTALL_PATH)/bin/$(ARCH)/$(FLAV)
 PG_INCLUDE_PATH = $(PG_INSTALL_PATH)/include
 
 # Exchange Polygonica Bridge 
-EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH = /home/peter/ExchangePolygonicaBridge/include
+EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH ?= $(EXCHANGE_POLYGONICA_DIR)/include
 EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_FLAGS = $(if $(wildcard $(EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH)),-I$(EXCHANGE_POLYGONICA_BRIDGE_INCLUDE_PATH))
 
 # Compiler and linker flags
@@ -89,13 +89,13 @@ run: $(TARGET)
 	@echo "=============================="
 	@echo "Running TranslateToPgSolids"
 	@echo "=============================="
-	export LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:../hasp:$(PG_LIB_PATH) ; export POLYGONICA_DIR=.. ; ./$(TARGET)
+	./$(TARGET)
 
 # Debug the application
 debug: $(TARGET)
 	@echo "=============================="
 	@echo "Debugging TranslateToPgSolids"
 	@echo "=============================="
-	export LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:../hasp:$(PG_LIB_PATH) ; export POLYGONICA_DIR=.. ; $(DEBUGGER) ./$(TARGET)
+	$(DEBUGGER) ./$(TARGET)
 
 .PHONY: all clean run debug help

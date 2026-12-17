@@ -10,7 +10,7 @@ A header-only bridge that converts a HOOPS Exchange model into Polygonica solids
 * Polygonica 3.5 or 3.6 with a licence key (`PV_LICENSE`, from `pg/pgkey.h` in your Polygonica installation)
 * Windows: Visual Studio 2022
 * Linux: g++ with C++14, and the X11, Xft, fontconfig and OpenGL development libraries
-* macOS: not supported yet (in progress)
+* macOS (Apple Silicon): the Xcode command line tools
 
 ## Building on Windows
 * Set these environment variables:
@@ -33,7 +33,11 @@ To build against Polygonica 3.6, point `POLYGONICA_DIR` at the 3.6 installation 
 At run time the sample loads the Exchange libraries from `%HEXCHANGE_INSTALL_DIR%\bin\win64_v142`.
 
 ## Building on Linux
-Build with the `makefile` in the sample folder. Its default paths are for one developer's machine, so set your own on the command line:
+Build with the `makefile` in the sample folder. It reads the paths from the `HEXCHANGE_INSTALL_DIR`, `POLYGONICA_DIR` and `EXCHANGE_POLYGONICA_DIR` environment variables:
+```
+make all
+```
+To use other paths, set them on the command line:
 ```
 make PG_INSTALL_PATH=/path/to/polygonica \
      EXCHANGE_INCLUDE_PATH=/path/to/HOOPS_Exchange/include \
@@ -44,7 +48,14 @@ make PG_INSTALL_PATH=/path/to/polygonica \
 * `KEY=...` or `KEY_FILE=...` supplies the Polygonica licence key if it is not in `pg/pgkey.h`.
 * `make help` lists the targets and options.
 
-At run time, set `HEXCHANGE_INSTALL_DIR`; the sample loads the Exchange libraries from `$HEXCHANGE_INSTALL_DIR/bin/linux64`. Add the Polygonica library folder to `LD_LIBRARY_PATH`.
+At run time, set `HEXCHANGE_INSTALL_DIR`; the sample loads the Exchange libraries from `$HEXCHANGE_INSTALL_DIR/bin/linux64`.
+
+## Building on macOS (Apple Silicon)
+Install the Xcode command line tools (`xcode-select --install`), then build with `makefile.mac` in the sample folder. Like the Linux makefile, it reads the paths from the environment variables, and accepts the same overrides:
+```
+make -f makefile.mac
+```
+At run time, the sample loads the Exchange libraries from `$HEXCHANGE_INSTALL_DIR/bin/macos`.
 
 ## Running the sample
 ```
@@ -66,7 +77,6 @@ These changes can break code written against earlier versions of the bridge:
 * **The sample reads full geometry by default.** Earlier versions read tessellation only; use `--tess-only` for the old behaviour.
 
 ## Todo
-* Support macOS (in progress)
 * Build with CMake
 * Support textures
 * Support edges - do not need at this time
@@ -87,6 +97,7 @@ These changes can break code written against earlier versions of the bridge:
 * Report whether a Polygonica face came from a B-rep face or a PolyBrep face (A3DPGGetFaceInfo)
 * Fix face numbering on models mixing B-rep and PolyBrep items
 * Linux build (makefile, X11 window); the sample's windowing goes through the IWindow interface
+* macOS (Apple Silicon) build (makefile.mac, Cocoa window)
 * Polygonica 3.5
 * Some leaf nodes in arobleda-plumb names are not accessible (jonathan)
 * When selecting a region based on the app_data, other parts get highlighted (jonathan)

@@ -120,9 +120,9 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>DEBUG;_CONSOLE;HOOPS_BINARY_DIRECTORY="$(HEXCHANGE_INSTALL_DIR)/bin/win64_v140";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(SolutionDir)..\include;$(POLYGONICA_DIR)\src\examples\include;$(HEXCHANGE_INSTALL_DIR)/include;$(EXCHANGE_POLYGONICA_DIR)/include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(POLYGONICA_DIR)\src\examples\include;$(HEXCHANGE_INSTALL_DIR)/include;$(EXCHANGE_POLYGONICA_DIR)/include</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
@@ -138,9 +138,9 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_CONSOLE;HOOPS_BINARY_DIRECTORY="$(HEXCHANGE_INSTALL_DIR)/bin/win64_v140";%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(SolutionDir)..\include;$(POLYGONICA_DIR)\src\examples\include;$(HEXCHANGE_INSTALL_DIR)/include;$(EXCHANGE_POLYGONICA_DIR)/include</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(POLYGONICA_DIR)\src\examples\include;$(HEXCHANGE_INSTALL_DIR)/include;$(EXCHANGE_POLYGONICA_DIR)/include</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>

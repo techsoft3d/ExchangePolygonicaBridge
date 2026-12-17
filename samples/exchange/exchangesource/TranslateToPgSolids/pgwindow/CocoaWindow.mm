@@ -112,8 +112,8 @@ int CocoaWindow::Mouse(const std::string& text, PTNat32* x, PTNat32* y)
                 NSPoint p = [view convertPoint:[e locationInWindow] fromView:nil];
                 switch (type) {
                     case NSEventTypeKeyDown:
-                        // Any key ends the wait, as in the X11 window.
-                        return 0;
+                        // Any key ends the sample
+                        return 1;
 
                     case NSEventTypeLeftMouseDown:
                         last = p;
@@ -158,9 +158,9 @@ int CocoaWindow::Mouse(const std::string& text, PTNat32* x, PTNat32* y)
             if (type == NSEventTypeAppKitDefined)
                 Redraw(text);
 
-            // Closing the window ends the sample.
+            // Closing the window ends the sample
             if (![window isVisible])
-                exit(0);
+                return 1;
         }
     }
 }
