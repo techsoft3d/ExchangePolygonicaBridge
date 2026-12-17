@@ -74,7 +74,6 @@
 /samples/.vs/
 /samples/HOOPSExchangePublishSample.props
 /samples/exchange.sln
-<<<<<<< HEAD
 *.tlog
 *.log
 *.pdb
@@ -85,3 +84,7 @@
 /build/x64/Release/TranslateToPgSolids.iobj
 *.bat
 
+
+# CMake build folder
+build/
+!CMakeLists.txt

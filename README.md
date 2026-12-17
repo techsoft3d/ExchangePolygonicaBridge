@@ -8,11 +8,55 @@ A header-only bridge that converts a HOOPS Exchange model into Polygonica solids
 ## Requirements
 * HOOPS Exchange with a licence (`hoops_license.h`, from your Exchange installation's `include` folder)
 * Polygonica 3.5 or 3.6 with a licence key (`PV_LICENSE`, from `pg/pgkey.h` in your Polygonica installation)
-* Windows: Visual Studio 2022
-* Linux: g++ with C++14, and the X11, Xft, fontconfig and OpenGL development libraries
-* macOS (Apple Silicon): the Xcode command line tools
+* CMake 3.16 or later, and a C++ compiler:
+  * Windows: Visual Studio 2022 with the **Desktop development with C++** workload, which includes CMake
+  * Linux: g++ with C++14, and the X11, Xft, fontconfig and OpenGL development libraries
+  * macOS (Apple Silicon): the Xcode command line tools
 
-## Building on Windows
+Set these environment variables:
+
+| Variable | Value |
+|---|---|
+| `HEXCHANGE_INSTALL_DIR` | HOOPS Exchange installation folder |
+| `POLYGONICA_DIR` | Polygonica installation folder |
+| `BUILD_DIR` | Windows only: a short build output folder, such as `C:\build` |
+
+## Building with CMake
+The sample is in `samples/exchange/exchangesource/TranslateToPgSolids`. CMake finds the bridge header in this repository. To use other SDK folders, pass `-DHEXCHANGE_INSTALL_DIR=<path>` and `-DPOLYGONICA_DIR=<path>` to the first `cmake` command.
+
+### Windows
+In the Developer Command Prompt for VS 2022, from the sample folder:
+```
+cmake -S . -B "%BUILD_DIR%\cmake" -G "Visual Studio 17 2022" -A x64
+cmake --build "%BUILD_DIR%\cmake" --config Debug
+"%BUILD_DIR%\cmake\Debug\TranslateToPgSolids.exe" <CAD file>
+```
+* Use a short build folder: Windows limits paths to 260 characters, and a build folder deep inside the repository can exceed it.
+* For a Release build, use `--config Release`.
+* To run from Visual Studio, open `TranslateToPgSolids.sln` in the build folder and press F5. Its command arguments are set to the micro engine sample file.
+* The build links the Polygonica `msoft14` libraries. For Polygonica 3.6, add `-DPG_MSVC_FOLDER=msoft143` to the first command.
+
+### Linux and macOS
+From the sample folder:
+```
+cmake -B build
+cmake --build build
+./build/TranslateToPgSolids <CAD file>
+```
+For a Release build, add `-DCMAKE_BUILD_TYPE=Release` to the first command.
+
+## Running the sample
+```
+TranslateToPgSolids <input CAD file> [--geom-and-tess | --tess-only]
+```
+* `--geom-and-tess` (default) reads exact geometry and tessellation. B-rep faces are linked to their CAD surfaces, so they can be queried.
+* `--tess-only` reads tessellation only. Faster, but B-rep faces have no CAD surface.
+* Double-click a face to select it. The console reports the face it was imported from: for a B-rep face, the type of its CAD surface; for a PolyBrep face, its number of triangles, and whether the whole representation item is a single mesh.
+
+## Other build methods
+The Visual Studio solution and the makefiles are still in the sample folder. They also need `EXCHANGE_POLYGONICA_DIR`, set to the root of this repository.
+
+### Windows (Visual Studio solution)
 * Set these environment variables:
   * `HEXCHANGE_INSTALL_DIR`: the HOOPS Exchange installation folder
   * `POLYGONICA_DIR`: the Polygonica installation folder
@@ -20,7 +64,7 @@ A header-only bridge that converts a HOOPS Exchange model into Polygonica solids
   * `BUILD_DIR` (optional): where the build output goes, for example `<repository>\build`, which git ignores. If it is not set, the output goes under the root of the drive (for example `C:\x64`)
 * Open `TranslateToPgSolids.sln` in Visual Studio 2022 (platform toolset v143), then build and run.
 
-### Polygonica version and library folder
+#### Polygonica version and library folder
 The project links against `$(POLYGONICA_DIR)\lib\amd\winxp64\<compiler>\<variant>`, with the compiler folder written out in the project (Linker > General > Additional Library Directories). It is set for Polygonica 3.5 (`msoft14`). The folder name depends on the Polygonica version:
 
 | Polygonica | Compiler folder | Debug | Release |
@@ -32,7 +76,7 @@ To build against Polygonica 3.6, point `POLYGONICA_DIR` at the 3.6 installation 
 
 At run time the sample loads the Exchange libraries from `%HEXCHANGE_INSTALL_DIR%\bin\win64_v142`.
 
-## Building on Linux
+### Linux (makefile)
 Build with the `makefile` in the sample folder. It reads the paths from the `HEXCHANGE_INSTALL_DIR`, `POLYGONICA_DIR` and `EXCHANGE_POLYGONICA_DIR` environment variables:
 ```
 make all
@@ -50,20 +94,12 @@ make PG_INSTALL_PATH=/path/to/polygonica \
 
 At run time, set `HEXCHANGE_INSTALL_DIR`; the sample loads the Exchange libraries from `$HEXCHANGE_INSTALL_DIR/bin/linux64`.
 
-## Building on macOS (Apple Silicon)
+### macOS (makefile.mac)
 Install the Xcode command line tools (`xcode-select --install`), then build with `makefile.mac` in the sample folder. Like the Linux makefile, it reads the paths from the environment variables, and accepts the same overrides:
 ```
 make -f makefile.mac
 ```
 At run time, the sample loads the Exchange libraries from `$HEXCHANGE_INSTALL_DIR/bin/macos`.
-
-## Running the sample
-```
-TranslateToPgSolids <input CAD file> [--geom-and-tess | --tess-only]
-```
-* `--geom-and-tess` (default) reads exact geometry and tessellation. B-rep faces are linked to their CAD surfaces, so they can be queried.
-* `--tess-only` reads tessellation only. Faster, but B-rep faces have no CAD surface.
-* Double-click a face to select it. The console reports the face it was imported from: for a B-rep face, the type of its CAD surface; for a PolyBrep face, its number of triangles, and whether the whole representation item is a single mesh.
 
 ## Upgrading from an earlier version of the bridge
 These changes can break code written against earlier versions of the bridge:
@@ -77,7 +113,6 @@ These changes can break code written against earlier versions of the bridge:
 * **The sample reads full geometry by default.** Earlier versions read tessellation only; use `--tess-only` for the old behaviour.
 
 ## Todo
-* Build with CMake
 * Support textures
 * Support edges - do not need at this time
 * Add app data to PG entities that point to PRC data
@@ -98,6 +133,7 @@ These changes can break code written against earlier versions of the bridge:
 * Fix face numbering on models mixing B-rep and PolyBrep items
 * Linux build (makefile, X11 window); the sample's windowing goes through the IWindow interface
 * macOS (Apple Silicon) build (makefile.mac, Cocoa window)
+* CMake build for Windows, Linux and macOS
 * Polygonica 3.5
 * Some leaf nodes in arobleda-plumb names are not accessible (jonathan)
 * When selecting a region based on the app_data, other parts get highlighted (jonathan)
